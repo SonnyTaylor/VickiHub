@@ -23,6 +23,15 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::tools;
 
 pub const PORTWATCH: &str = "https://portwatch-vi.xyz/data/tracker.json";
+
+/// Upstream repositories that are gone, and unmodified mirrors of them. GitHub
+/// removes a repo and every fork's link still points at it; a mirror is the only
+/// way the build survives, so the launcher knows where to look instead of
+/// failing with "repository not found" and leaving the player to work it out.
+/// Anyone can add their own in Settings; theirs wins.
+pub const MIRRORS: &[(&str, &str)] = &[
+    ("codec-d/cool_fox", "DoubleGhosty/cool_fox"),
+];
 pub const EXE_NAME: &str = "game_scarlett_master.exe";
 /// What a game folder must hold: the executable, its config and the main archives.
 pub const REQUIRED: &[&str] = &[
@@ -100,6 +109,9 @@ pub struct Saved {
     /// the real save in its way).
     #[serde(default)]
     pub isolate_saves: Vec<String>,
+    /// Mirrors the player added, by the repo they stand in for.
+    #[serde(default)]
+    pub mirrors: HashMap<String, String>,
 }
 
 /// A game folder: the stock dump, or a mirror a mod built (hardlinks with the
@@ -217,6 +229,8 @@ pub struct Bootstrap {
     /// What was known about each install last time: badges show at once and
     /// the probes that follow correct them, instead of starting blank.
     pub states: HashMap<String, RepoState>,
+    /// Repo -> mirror in force, built-in ones merged under the player's own.
+    pub mirrors: HashMap<String, String>,
 }
 
 /// Everything the commands share.
@@ -359,6 +373,24 @@ fn workspace_of(saved: &Saved) -> PathBuf {
     forked
 }
 
+/// The mirror standing in for `repo`, the player's own first.
+fn mirror_for(saved: &Saved, repo: &str) -> Option<String> {
+    if let Some(m) = saved.mirrors.get(repo) {
+        if !m.trim().is_empty() {
+            return Some(m.trim().to_string());
+        }
+    }
+    MIRRORS.iter().find(|(from, _)| *from == repo).map(|(_, to)| to.to_string())
+}
+
+/// What to actually clone for `repo`: itself, or the mirror, and which.
+fn source_for(saved: &Saved, repo: &str) -> (String, Option<String>) {
+    match mirror_for(saved, repo) {
+        Some(m) => (m.clone(), Some(m)),
+        None => (repo.to_string(), None),
+    }
+}
+
 fn slug(repo: &str) -> String {
     repo.replace('/', "_")
 }
@@ -414,8 +446,9 @@ fn detect_launch_env(repo_dir: &Path) -> Vec<(String, String)> {
 }
 
 /// The newest commit of `p`'s branch online (`git ls-remote`, no download).
-fn remote_head(p: &Project) -> Option<String> {
-    let url = format!("https://github.com/{}.git", p.repo);
+fn remote_head(saved: &Saved, p: &Project) -> Option<String> {
+    let (source, _) = source_for(saved, &p.repo);
+    let url = format!("https://github.com/{source}.git");
     let mut c = tools::git();
     c.arg("ls-remote").arg(&url);
     match &p.branch {
@@ -443,7 +476,7 @@ fn repo_state(saved: &Saved, p: &Project) -> RepoState {
     RepoState {
         installed: found.is_some(),
         built: std::fs::read_to_string(built_file(saved, &p.repo)).ok().map(|s| s.trim().to_string()),
-        remote: remote_head(p),
+        remote: remote_head(saved, p),
         kind: found.as_ref().map(|f| f.kind.clone()).unwrap_or_default(),
         exe: found.map(|f| f.path.display().to_string()),
         ..RepoState::default()
@@ -669,12 +702,30 @@ pub fn bootstrap(hub: tauri::State<'_, Hub>) -> Bootstrap {
     let saved = hub.saved.lock().unwrap().clone();
     let states = hub.repos.lock().unwrap().clone();
     let t = tools::detect();
+    let mut mirrors: HashMap<String, String> = MIRRORS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    mirrors.extend(saved.mirrors.clone());
     Bootstrap {
         workspace: workspace_of(&saved).display().to_string(),
         tools: ToolsInfo { ready: t.ready(), missing: t.missing().iter().map(|s| s.to_string()).collect() },
         saved,
         states,
+        mirrors,
     }
+}
+
+/// Points a repo at a mirror of itself (or clears it with an empty mirror).
+#[tauri::command]
+pub fn set_mirror(hub: tauri::State<'_, Hub>, repo: String, mirror: String) -> Bootstrap {
+    {
+        let mut saved = hub.saved.lock().unwrap();
+        if mirror.trim().is_empty() {
+            saved.mirrors.remove(repo.trim());
+        } else if let Some(clean) = parse_repo(&mirror) {
+            saved.mirrors.insert(repo.trim().to_string(), clean);
+        }
+    }
+    hub.persist();
+    bootstrap(hub)
 }
 
 #[tauri::command]
@@ -1684,10 +1735,30 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
     let ws = workspace_of(saved);
     std::fs::create_dir_all(ws.join("repos")).map_err(|e| format!("cannot make {}: {e}", ws.display()))?;
     let dir = repo_dir(saved, &p.repo);
-    let url = format!("https://github.com/{}.git", p.repo);
+    let (source, mirror) = source_for(saved, &p.repo);
+    let url = format!("https://github.com/{source}.git");
+    let refspec = saved.branches.get(&p.repo).cloned().or_else(|| p.branch.clone()).unwrap_or_else(|| "HEAD".into());
+    if let Some(m) = &mirror {
+        let _ = app.emit("log", format!("{0} is gone from GitHub: using the mirror {m}", p.repo));
+        stage(app, &format!("Downloading the mirror {m}"));
+    }
+
     if dir.join(".git").is_dir() {
         stage(app, "Downloading the new version");
-        let refspec = saved.branches.get(&p.repo).cloned().or_else(|| p.branch.clone()).unwrap_or_else(|| "HEAD".into());
+        run_cmd(app, tools::git().args(["fetch", "--depth", "1", "origin", &refspec]).current_dir(&dir))?;
+        run_cmd(app, tools::git().args(["reset", "--hard", "FETCH_HEAD"]).current_dir(&dir))?;
+    } else if dir.is_dir() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false) {
+        // Source already sitting there without a checkout - an unpacked release
+        // or a hand-copied tree. Adopt it into a repo rather than refuse to
+        // clone into a folder that is not empty.
+        stage(app, "Adopting the source already on this PC");
+        run_cmd(app, tools::git().args(["init"]).current_dir(&dir))?;
+        let mut add = tools::git();
+        add.args(["remote", "add", "origin", &url]).current_dir(&dir);
+        let _ = run_cmd(app, &mut add);
+        let mut set = tools::git();
+        set.args(["remote", "set-url", "origin", &url]).current_dir(&dir);
+        run_cmd(app, &mut set)?;
         run_cmd(app, tools::git().args(["fetch", "--depth", "1", "origin", &refspec]).current_dir(&dir))?;
         run_cmd(app, tools::git().args(["reset", "--hard", "FETCH_HEAD"]).current_dir(&dir))?;
     } else {

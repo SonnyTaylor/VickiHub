@@ -66,6 +66,7 @@ fn main() {
             save_settings,
             detect_tools,
             startup_dialog,
+            set_mirror,
             backgrounds,
             open_path,
             install,

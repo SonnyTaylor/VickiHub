@@ -131,6 +131,7 @@ Both front ends:
 
 - **Projects from PortWatch:** the public list, live, with reported frame rate, the GPUs they were made for, and whether PortWatch verified them.
 - **Custom repo links:** any GitHub repo, by link. **Local builds:** a `victory.exe` already on your PC can be added and launched without cloning or compiling anything.
+- **Mirrors for repos that are gone.** Upstreams in this scene get deleted, and a deleted repo takes every fork's link with it. The launcher ships with the mirrors it knows — `codec-d/cool_fox` → [DoubleGhosty/cool_fox](https://github.com/DoubleGhosty/cool_fox), an unmodified mirror at the same commit — and uses a mirror for both the clone and the update check. Your own mirrors are added in Settings and win over the built-in ones.
 - **Install once, play many times:** downloaded and built on your PC once, then stays installed. Updates are checked and can be applied now or later.
 - **Install folder:** choose where projects are downloaded and built.
 - **Uninstall:** removes download, build and shader cache. Saves stay.
@@ -161,6 +162,7 @@ GPL-3.0-or-later, as upstream. See [LICENSE](LICENSE).
 
 - **Mandyhub** by **Zettrox** — the launcher, its design and this project's foundation.
 - Project list from [PortWatch](https://portwatch-vi.xyz).
+- [DoubleGhosty/cool_fox](https://github.com/DoubleGhosty/cool_fox) — the mirror that keeps `codec-d/cool_fox` installable now that its upstream is gone.
 - **VIctory** by Marvisak and its contributors — the compatibility layer these projects are built on.
 - `codec-d/cool_fox` and every other listed project belongs to its author.
 

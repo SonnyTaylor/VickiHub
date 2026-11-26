@@ -28,6 +28,7 @@ import {
 export default function App() {
   const [saved, setSaved] = useState<Saved | null>(null);
   const [workspace, setWorkspace] = useState("");
+  const [mirrors, setMirrors] = useState<Record<string, string>>({});
   const [tools, setTools] = useState<ToolsInfo | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
@@ -85,6 +86,7 @@ export default function App() {
         setSaved(b.saved);
         setWorkspace(b.workspace);
         setTools(b.tools);
+        setMirrors(b.mirrors ?? {});
         setSelected(b.saved.selected ?? null);
         setStates(b.states ?? {});
         setFiles(await api.checkFiles(b.saved.game_dir));
@@ -392,6 +394,7 @@ export default function App() {
                 busy={busy}
                 files={files}
                 crashed={crashed === project?.repo}
+                mirror={project ? mirrors[project.repo] : undefined}
                 onChooseFolder={chooseFolder}
                 onFindGame={findGame}
                 onOpenFolder={() => project && api.openProjectFolder(project)}
@@ -442,6 +445,13 @@ export default function App() {
         <SettingsDialog
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
+          mirrors={mirrors}
+          onMirror={async (repo, mirror) => {
+            const b = await api.setMirror(repo, mirror);
+            setMirrors(b.mirrors ?? {});
+            setSaved(b.saved);
+            pushLog(`== mirror for ${repo}: ${mirror || "none"}`);
+          }}
           saved={saved}
           workspace={workspace}
           tools={tools}

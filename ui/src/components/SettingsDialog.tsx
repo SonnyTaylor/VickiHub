@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { FolderOpen, Loader2, RotateCcw, Save, Wrench } from "lucide-react";
+import { FolderOpen, Loader2, RotateCcw, Save, Trash2, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,6 +21,8 @@ export function SettingsDialog({
   saved,
   workspace,
   tools,
+  mirrors,
+  onMirror,
   onSaved,
   onDetectTools,
   onInstallTools,
@@ -31,6 +33,8 @@ export function SettingsDialog({
   saved: Saved | null;
   workspace: string;
   tools: ToolsInfo | null;
+  mirrors: Record<string, string>;
+  onMirror: (repo: string, mirror: string) => Promise<void>;
   onSaved: (s: Saved) => void;
   onDetectTools: () => void;
   onInstallTools: () => void;
@@ -156,6 +160,16 @@ export function SettingsDialog({
 
         <Separator />
 
+        <Section title="Mirrors">
+          <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+            Repos removed from GitHub still appear in the project list. A mirror of one can be cloned
+            in its place — the launcher ships with the ones it knows and uses yours first.
+          </p>
+          <MirrorRows mirrors={mirrors} onMirror={onMirror} />
+        </Section>
+
+        <Separator />
+
         <Section title="Extras">
           <Field label="Extra switches" hint="One VICTORY_NAME=value per line, for experts.">
             <textarea
@@ -205,6 +219,71 @@ export function SettingsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function MirrorRows({
+  mirrors,
+  onMirror,
+}: {
+  mirrors: Record<string, string>;
+  onMirror: (repo: string, mirror: string) => Promise<void>;
+}) {
+  const [repo, setRepo] = useState("");
+  const [mirror, setMirror] = useState("");
+  const rows = Object.entries(mirrors);
+  return (
+    <div className="space-y-1.5">
+      {rows.length === 0 && (
+        <p className="text-[11.5px] text-muted-foreground/70">No mirrors in use.</p>
+      )}
+      {rows.map(([from, to]) => (
+        <div
+          key={from}
+          className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2"
+        >
+          <span className="truncate font-mono text-[11px] text-muted-foreground line-through">{from}</span>
+          <span className="text-muted-foreground/50">→</span>
+          <span className="truncate font-mono text-[11px]">{to}</span>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="ml-auto h-6 w-6 shrink-0 text-muted-foreground hover:text-neon-red"
+            onClick={() => void onMirror(from, "")}
+            title="Stop using this mirror"
+          >
+            <Trash2 className="h-3 w-3" />
+          </Button>
+        </div>
+      ))}
+      <div className="flex gap-2 pt-1">
+        <Input
+          value={repo}
+          onChange={(e) => setRepo(e.target.value)}
+          placeholder="owner/gone-repo"
+          className="h-8 font-mono text-[11px]"
+        />
+        <Input
+          value={mirror}
+          onChange={(e) => setMirror(e.target.value)}
+          placeholder="owner/mirror"
+          className="h-8 font-mono text-[11px]"
+        />
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 shrink-0 text-[11px]"
+          disabled={!repo.trim() || !mirror.trim()}
+          onClick={async () => {
+            await onMirror(repo.trim(), mirror.trim());
+            setRepo("");
+            setMirror("");
+          }}
+        >
+          Use
+        </Button>
+      </div>
+    </div>
   );
 }
 

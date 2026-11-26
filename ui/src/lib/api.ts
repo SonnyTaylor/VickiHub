@@ -100,6 +100,8 @@ export type Bootstrap = {
   saved: Saved;
   workspace: string;
   tools: ToolsInfo;
+  /** repo -> the mirror standing in for it (upstream gone). */
+  mirrors: Record<string, string>;
   /** What each install looked like last run: badges paint before any probe. */
   states: Record<string, RepoState>;
 };
@@ -120,6 +122,7 @@ export const api = {
   saveSettings: (saved: Saved) => invoke<Saved>("save_settings", { saved }),
   detectTools: () => invoke<ToolsInfo>("detect_tools"),
   startupDialog: () => invoke<string | null>("startup_dialog"),
+  setMirror: (repo: string, mirror: string) => invoke<Bootstrap>("set_mirror", { repo, mirror }),
   backgrounds: () => invoke<string[]>("backgrounds"),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   openProjectFolder: (project: Project) => invoke<void>("open_project_folder", { project }),

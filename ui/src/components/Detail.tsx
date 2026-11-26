@@ -31,6 +31,7 @@ export function Detail({
   busy,
   files,
   crashed,
+  mirror,
   onChooseFolder,
   onFindGame,
 }: {
@@ -43,6 +44,8 @@ export function Detail({
   files: FilesCheck | null;
   /** The last run ended badly: offer the build that was working before it. */
   crashed: boolean;
+  /** The mirror this repo's code comes from, when upstream is gone. */
+  mirror?: string | null;
   onChooseFolder: () => void;
   onFindGame: () => void;
 }) {
@@ -83,6 +86,11 @@ export function Detail({
                 </Badge>
               )}
             </div>
+            {mirror && (
+              <span title={`upstream ${project.repo} is gone from GitHub; cloned from ${mirror}`}>
+                <Badge variant="orange">via mirror</Badge>
+              </span>
+            )}
             {project.local_exe && (
               <Badge variant="verified">
                 <HardDrive className="h-2.5 w-2.5" /> local build
