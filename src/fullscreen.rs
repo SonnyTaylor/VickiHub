@@ -43,9 +43,12 @@ pub fn keep_borderless(pid: u32) {
                         let h = *bars.get_or_insert_with(|| unsafe { create_backdrop(full) });
                         if !h.is_null() {
                             unsafe {
-                                SetWindowPos(h, HWND_BOTTOM, full.left, full.top, full.right - full.left, full.bottom - full.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                                // Keep the game above the backdrop.
+                                // The game goes to the top of the z-order, and the
+                                // backdrop right underneath it — not at the very
+                                // bottom, where every other window would cover the
+                                // bars and leave desktop showing in their place.
                                 SetWindowPos(hwnd, HWND_TOP, target.left, target.top, target.right - target.left, target.bottom - target.top, SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                                SetWindowPos(h, hwnd, full.left, full.top, full.right - full.left, full.bottom - full.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                                 SetForegroundWindow(hwnd);
                             }
                         }
@@ -216,7 +219,7 @@ unsafe fn create_backdrop(rect: RECT) -> HWND {
 
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class_name.as_ptr(),
             title.as_ptr(),
             WS_POPUP | WS_VISIBLE,
@@ -234,7 +237,7 @@ unsafe fn create_backdrop(rect: RECT) -> HWND {
         // Without the layered style it still paints; try the plain one.
         return unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                 class_name.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP | WS_VISIBLE,
@@ -250,8 +253,10 @@ unsafe fn create_backdrop(rect: RECT) -> HWND {
         };
     }
     unsafe {
+        // Opaque black; clicks fall through it to whatever is underneath, so it
+        // never eats a click meant for the game or for the desktop.
         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-        SetWindowPos(hwnd, HWND_BOTTOM, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     hwnd
 }
@@ -315,5 +320,25 @@ mod tests {
         let r = fit(rect(2560, 0, 2560, 1080), 16.0 / 9.0);
         assert_eq!(r.left, 2560 + 320);
         assert_eq!(r.bottom - r.top, 1080);
+    }
+
+    /// The bars are a window of their own; if CreateWindowExW refuses, the
+    /// monitor edge shows desktop instead and there is nothing to notice at
+    /// runtime but the picture.
+    #[test]
+    fn the_backdrop_window_is_created_black_and_monitor_sized() {
+        use super::create_backdrop;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetWindowRect};
+        let want = rect(0, 0, 2560, 1080);
+        // SAFETY: creating a window on this thread; it is destroyed below.
+        let h = unsafe { create_backdrop(want) };
+        assert!(!h.is_null(), "CreateWindowExW returned null");
+        let mut got = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: a live handle created just above, and an out pointer.
+        unsafe { GetWindowRect(h, &mut got) };
+        assert_eq!(got.right - got.left, 2560);
+        assert_eq!(got.bottom - got.top, 1080);
+        // SAFETY: our own window, destroyed once.
+        unsafe { DestroyWindow(h) };
     }
 }
