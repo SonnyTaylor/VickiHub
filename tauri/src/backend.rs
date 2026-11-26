@@ -1926,6 +1926,7 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
                     }
                 }
                 stage(app, &step.name);
+                emit_line(app, format!("$ {}", step.run));
                 let mut c = Proc::new("cmd");
                 c.args(["/c", &step.run]);
                 c.current_dir(match &step.cwd {
@@ -1935,12 +1936,21 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
                 c.env("VICKIHUB_GAME_DIR", &saved.game_dir);
                 c.env("VICKIHUB_REPO_DIR", &dir);
                 run_cmd(app, &mut c)?;
+                emit_line(app, format!("   {} finished", step.name));
             }
             let mut c = tools::git();
             c.args(["rev-parse", "HEAD"]).current_dir(&dir);
             crate::hide_window(&mut c);
             if let Ok(out) = c.output() {
-                let _ = std::fs::write(built_file(saved, &p.repo), String::from_utf8_lossy(&out.stdout).trim());
+                let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let file = built_file(saved, &p.repo);
+                if let Some(parent) = file.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&file, &commit);
+                if !commit.is_empty() {
+                    emit_line(app, format!("built from {}", &commit[..commit.len().min(12)]));
+                }
             }
             return Ok(());
         }
@@ -2190,15 +2200,15 @@ fn start(app: AppHandle, project: Project, kind: Kind) -> Result<(), String> {
             (Err(_), _) => "Failed",
         };
         if kind != Kind::Play && r.is_ok() {
-            let st = RepoState {
-                installed: kind != Kind::Uninstall,
-                built: std::fs::read_to_string(built_file(&saved, &project.repo)).ok().map(|s| s.trim().to_string()),
-                remote: None,
-                kind: if kind == Kind::Uninstall { String::new() } else { "built".into() },
-                exe: resolve_exe(&saved, &project).map(|f| f.path.display().to_string()),
-                ..RepoState::default()
-            };
-            hub.remember(&project.repo, st);
+            // Ask the disk what happened: "built" was a guess, and a project
+            // built by its own recipe is not the same thing (nor is one that was
+            // never compiled at all).
+            if kind == Kind::Uninstall {
+                hub.remember(&project.repo, RepoState::default());
+            } else {
+                let st = repo_state(&saved, &project);
+                hub.remember(&project.repo, st);
+            }
         }
         end(&hub, &app2, &project.repo, stage_text.to_string(), r);
     });
