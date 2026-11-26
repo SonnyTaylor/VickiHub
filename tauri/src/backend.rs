@@ -78,6 +78,78 @@ pub struct Saved {
     pub render_scale: f32,
     pub extra_env: String,
     pub gpu_filter: usize,
+    /// Every game folder known: the plain dump, and the mirror folders mods
+    /// make. `game_dir` is the one in use.
+    #[serde(default)]
+    pub dumps: Vec<Dump>,
+    /// Update installed projects by themselves when a newer commit appears.
+    #[serde(default)]
+    pub auto_update: bool,
+    /// A branch other than the project's own, by repo.
+    #[serde(default)]
+    pub branches: HashMap<String, String>,
+    /// Mod repos added by the player.
+    #[serde(default)]
+    pub mods: Vec<ModEntry>,
+    /// The save folder every build shares ("main" when empty). The data dir is
+    /// named after the build, so without this, swapping builds starts the
+    /// player at zero.
+    #[serde(default)]
+    pub save_profile: String,
+    /// Builds that keep their own saves anyway (trying a fork without putting
+    /// the real save in its way).
+    #[serde(default)]
+    pub isolate_saves: Vec<String>,
+}
+
+/// A game folder: the stock dump, or a mirror a mod built (hardlinks with the
+/// patched archives swapped in).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Dump {
+    pub name: String,
+    pub dir: String,
+}
+
+/// A mod repo the player added. Its steps are read from the checkout.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ModEntry {
+    pub name: String,
+    pub repo: String,
+}
+
+#[derive(Serialize)]
+pub struct ModStep {
+    pub id: String,
+    pub name: String,
+    pub cmd: String,
+    pub note: String,
+}
+
+#[derive(Serialize)]
+pub struct ModInfo {
+    pub name: String,
+    pub repo: String,
+    pub dir: String,
+    pub steps: Vec<ModStep>,
+    /// True when the repo shipped a `vickihub.json` saying what its steps are,
+    /// false when they were guessed from the files it has.
+    pub declarado: bool,
+}
+
+/// A build kept beside the installed one, so a bad update can be undone.
+#[derive(Serialize)]
+pub struct KeptBuild {
+    pub commit: String,
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Serialize)]
+pub struct BuildsInfo {
+    pub repo: String,
+    /// The commit the exe in place was built from.
+    pub current: Option<String>,
+    pub kept: Vec<KeptBuild>,
 }
 
 /// A project's install on this PC and the newest version online.
@@ -88,6 +160,12 @@ pub struct RepoState {
     pub built: Option<String>,
     /// The newest commit online (`None` while unknown or unreachable).
     pub remote: Option<String>,
+    /// What would be started: `built` by VickiHub, `release` from an extracted
+    /// release ZIP in the workspace, or `local` (the project is an exe path).
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub exe: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -115,6 +193,9 @@ pub struct Bootstrap {
     pub saved: Saved,
     pub workspace: String,
     pub tools: ToolsInfo,
+    /// What was known about each install last time: badges show at once and
+    /// the probes that follow correct them, instead of starting blank.
+    pub states: HashMap<String, RepoState>,
 }
 
 /// Everything the commands share.
@@ -128,7 +209,8 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// Reads the settings from `%LOCALAPPDATA%\VickiHub\settings.json`.
+    /// Reads the settings from `%LOCALAPPDATA%\VickiHub\settings.json` and the
+    /// remembered installs from `state.json` beside it.
     pub fn load() -> Hub {
         let mut saved: Saved = std::fs::read_to_string(settings_file())
             .ok()
@@ -144,7 +226,11 @@ impl Hub {
         if saved.render_scale <= 0.0 {
             saved.render_scale = 0.5;
         }
-        Hub { saved: Mutex::new(saved), ..Default::default() }
+        let repos: HashMap<String, RepoState> = std::fs::read_to_string(state_file())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Hub { saved: Mutex::new(saved), repos: Mutex::new(repos), busy: Mutex::new(None) }
     }
 
     pub fn persist(&self) {
@@ -154,6 +240,28 @@ impl Hub {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string_pretty(&saved) {
+            let _ = std::fs::write(file, text);
+        }
+    }
+
+    /// Remembers what a probe found, so the next start shows it before asking
+    /// GitHub anything. Kept apart from the settings: the page sends those back
+    /// whole, and would overwrite this with what it happened to be showing.
+    pub fn remember(&self, repo: &str, state: RepoState) {
+        {
+            let mut m = self.repos.lock().unwrap();
+            m.insert(repo.to_string(), state);
+        }
+        self.persist_states();
+    }
+
+    fn persist_states(&self) {
+        let states = self.repos.lock().unwrap().clone();
+        let file = state_file();
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(text) = serde_json::to_string(&states) {
             let _ = std::fs::write(file, text);
         }
     }
@@ -169,22 +277,31 @@ fn settings_file() -> PathBuf {
     own_dir().join("settings.json")
 }
 
+/// What each install was last seen as; not settings, so the page cannot send
+/// it back stale.
+fn state_file() -> PathBuf {
+    own_dir().join("state.json")
+}
+
 /// `%LOCALAPPDATA%\VickiHub`, or a Mandyhub folder left by the launcher this
 /// one is forked from — adopted as it is, under its own name: its repos,
 /// builds and shader caches are gigabytes nobody wants to fetch twice.
+///
+/// Note what is tested: whether a folder *holds projects*, not whether it
+/// exists. Our own folder appears the moment the first setting is written, and
+/// taking that as "this is the workspace" would quietly start from empty with
+/// the previous project's build sitting next door.
 fn workspace_of(saved: &Saved) -> PathBuf {
     if !saved.install_dir.trim().is_empty() {
         return PathBuf::from(saved.install_dir.trim());
     }
     let own = own_dir();
-    if own.exists() {
+    let forked = own.with_file_name("Mandyhub");
+    let holds_projects = |d: &Path| d.join("repos").is_dir() || d.join("target").is_dir() || d.join("cache").is_dir();
+    if holds_projects(&own) || !holds_projects(&forked) {
         return own;
     }
-    let forked = own_dir().with_file_name("Mandyhub");
-    if forked.is_dir() {
-        return forked;
-    }
-    own
+    forked
 }
 
 fn slug(repo: &str) -> String {
@@ -257,14 +374,82 @@ fn remote_head(p: &Project) -> Option<String> {
 }
 
 fn repo_state(saved: &Saved, p: &Project) -> RepoState {
+    let found = resolve_exe(saved, p);
     if let Some(exe) = &p.local_exe {
-        return RepoState { installed: Path::new(exe).is_file(), built: Some("local".into()), remote: None };
+        return RepoState {
+            installed: Path::new(exe).is_file(),
+            built: Some("local".into()),
+            remote: None,
+            kind: "local".into(),
+            exe: Some(exe.clone()),
+        };
     }
     RepoState {
-        installed: built_exe(saved, &p.repo).is_file(),
+        installed: found.is_some(),
         built: std::fs::read_to_string(built_file(saved, &p.repo)).ok().map(|s| s.trim().to_string()),
         remote: remote_head(p),
+        kind: found.as_ref().map(|f| f.kind.clone()).unwrap_or_default(),
+        exe: found.map(|f| f.path.display().to_string()),
     }
+}
+
+/// An exe that can be started for `p`, and where it came from.
+pub struct Found {
+    pub path: PathBuf,
+    pub kind: String,
+}
+
+/// What to run for `p`, in the order it makes sense: a build VickiHub made,
+/// then a release ZIP somebody extracted into `repos\`, then nothing.
+///
+/// The middle case is what makes an already-unpacked build show as installed:
+/// `repos\codec-d_cool_fox-release\victory-3d-rtx-pareto-residency.exe` is
+/// playable without the launcher having ever compiled it.
+fn resolve_exe(saved: &Saved, p: &Project) -> Option<Found> {
+    if let Some(exe) = &p.local_exe {
+        let path = PathBuf::from(exe);
+        return path.is_file().then(|| Found { path, kind: "local".into() });
+    }
+    let built = built_exe(saved, &p.repo);
+    if built.is_file() {
+        return Some(Found { path: built, kind: "built".into() });
+    }
+    // An extracted release: a folder in `repos\` named after the repo (with
+    // `-release` and the like on the end), holding a victory executable.
+    let base = slug(&p.repo).to_lowercase();
+    let repos = workspace_of(saved).join("repos");
+    let entries = std::fs::read_dir(&repos).ok()?;
+    let mut best: Option<(u64, Found)> = None;
+    for e in entries.flatten() {
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        if name != base && !name.starts_with(&format!("{base}-")) && !name.starts_with(&format!("{base}_")) {
+            continue;
+        }
+        let Ok(inner) = std::fs::read_dir(&dir) else { continue };
+        for f in inner.flatten() {
+            let path = f.path();
+            let is_exe = path.extension().map(|x| x.eq_ignore_ascii_case("exe")).unwrap_or(false);
+            let looks_right = path
+                .file_name()
+                .map(|n| {
+                    let n = n.to_string_lossy().to_lowercase();
+                    n.contains("victory") || n.contains("paraeta") || n.contains("pareto")
+                })
+                .unwrap_or(false);
+            if is_exe && looks_right {
+                let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+                let candidate = Found { path, kind: "release".into() };
+                if best.as_ref().map(|(s, _)| size > *s).unwrap_or(true) {
+                    best = Some((size, candidate));
+                }
+            }
+        }
+    }
+    best.map(|(_, f)| f)
 }
 
 /// A folder from what the player typed or picked: quotes and spaces off, and
@@ -425,11 +610,13 @@ fn fetch_portwatch() -> Result<Vec<Project>, String> {
 #[tauri::command]
 pub fn bootstrap(hub: tauri::State<'_, Hub>) -> Bootstrap {
     let saved = hub.saved.lock().unwrap().clone();
+    let states = hub.repos.lock().unwrap().clone();
     let t = tools::detect();
     Bootstrap {
         workspace: workspace_of(&saved).display().to_string(),
         tools: ToolsInfo { ready: t.ready(), missing: t.missing().iter().map(|s| s.to_string()).collect() },
         saved,
+        states,
     }
 }
 
@@ -536,8 +723,106 @@ pub fn add_local_exe(hub: tauri::State<'_, Hub>, path: String) -> Result<Project
 pub fn probe(hub: tauri::State<'_, Hub>, project: Project) -> RepoState {
     let saved = hub.saved.lock().unwrap().clone();
     let st = repo_state(&saved, &project);
-    hub.repos.lock().unwrap().insert(project.repo.clone(), st.clone());
+    hub.remember(&project.repo, st.clone());
     st
+}
+
+/// Opens the folder a project actually lives in: its download for a repo, the
+/// folder of the exe for a local build, else the workspace.
+#[tauri::command]
+pub fn open_project_folder(hub: tauri::State<'_, Hub>, project: Project) {
+    let saved = hub.saved.lock().unwrap().clone();
+    let candidates: Vec<PathBuf> = match &project.local_exe {
+        Some(exe) => PathBuf::from(exe).parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default(),
+        None => vec![repo_dir(&saved, &project.repo), target_dir(&saved, &project.repo)],
+    };
+    for dir in candidates.iter().filter(|d| d.exists()) {
+        let _ = Proc::new("explorer").arg(dir).spawn();
+        return;
+    }
+    let _ = Proc::new("explorer").arg(workspace_of(&saved)).spawn();
+}
+
+/// Builds already on this PC, added as entries that play without any download
+/// or compile: the `target\<repo>\release|diag\victory.exe` of earlier installs,
+/// and any `victory*.exe` sitting in an extracted release folder.
+#[tauri::command]
+pub fn scan_builds(hub: tauri::State<'_, Hub>) -> Vec<Project> {
+    let saved = hub.saved.lock().unwrap().clone();
+    let ws = workspace_of(&saved);
+    let mut found: Vec<PathBuf> = Vec::new();
+
+    if let Ok(entries) = std::fs::read_dir(ws.join("target")) {
+        for e in entries.flatten() {
+            for profile in ["release", "diag"] {
+                let exe = e.path().join(profile).join("victory.exe");
+                if exe.is_file() {
+                    found.push(exe);
+                }
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(ws.join("repos")) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Ok(inner) = std::fs::read_dir(&path) {
+                for f in inner.flatten() {
+                    let p = f.path();
+                    let is_exe = p.extension().map(|x| x.eq_ignore_ascii_case("exe")).unwrap_or(false);
+                    let named = p.file_name().map(|n| n.to_string_lossy().to_lowercase().contains("victory")).unwrap_or(false);
+                    if is_exe && named {
+                        found.push(p);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut made: Vec<Project> = Vec::new();
+    let mut saved = hub.saved.lock().unwrap();
+    for exe in found {
+        let p = local_project(&exe);
+        if saved.custom.iter().any(|c| c.local_exe.as_deref() == p.local_exe.as_deref()) {
+            continue;
+        }
+        saved.custom.push(p.clone());
+        made.push(p);
+    }
+    let custom = saved.custom.clone();
+    drop(saved);
+    hub.persist();
+    let _ = made;
+    custom
+}
+
+/// A project entry for an exe: `victory.exe` takes its repo folder's name,
+/// anything else keeps its own.
+fn local_project(exe: &Path) -> Project {
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let name = if stem.eq_ignore_ascii_case("victory") || stem.is_empty() {
+        exe.parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or(stem)
+    } else {
+        stem
+    };
+    Project {
+        name,
+        repo: format!("local/{}", local_key(exe)),
+        branch: None,
+        gpu: Vec::new(),
+        fps: None,
+        render: None,
+        verified: false,
+        summary: format!("Started from {} — nothing is downloaded or built.", exe.display()),
+        custom: true,
+        local_exe: Some(exe.display().to_string()),
+    }
 }
 
 #[tauri::command]
@@ -691,6 +976,564 @@ pub fn install_tools(app: AppHandle, hub: tauri::State<'_, Hub>) -> Result<(), S
     Ok(())
 }
 
+// ------------------------------------------------------- game folders & mods
+
+fn mods_dir(saved: &Saved) -> PathBuf {
+    workspace_of(saved).join("mods")
+}
+
+fn mod_dir(saved: &Saved, repo: &str) -> PathBuf {
+    mods_dir(saved).join(slug(repo))
+}
+
+fn keep_dir(saved: &Saved, repo: &str) -> PathBuf {
+    target_dir(saved, repo).join("keep")
+}
+
+/// Switches to another game folder (the stock dump or a mod's mirror).
+#[tauri::command]
+pub fn set_dump(hub: tauri::State<'_, Hub>, dir: String) -> Saved {
+    {
+        let mut saved = hub.saved.lock().unwrap();
+        saved.game_dir = dir;
+    }
+    hub.persist();
+    hub.saved.lock().unwrap().clone()
+}
+
+/// Remembers a game folder under a name, and switches to it.
+#[tauri::command]
+pub fn add_dump(hub: tauri::State<'_, Hub>, name: String, dir: String) -> Vec<Dump> {
+    {
+        let mut saved = hub.saved.lock().unwrap();
+        let name = if name.trim().is_empty() {
+            PathBuf::from(&dir).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| dir.clone())
+        } else {
+            name.trim().to_string()
+        };
+        saved.dumps.retain(|d| !d.dir.eq_ignore_ascii_case(dir.trim()));
+        saved.dumps.push(Dump { name, dir: dir.trim().to_string() });
+        saved.game_dir = dir.trim().to_string();
+        saved.dumps.clone()
+    }
+    .tap_persist(&hub)
+}
+
+/// Small helper so a command can hand back the list after persisting.
+trait Persisted {
+    fn tap_persist(self, hub: &Hub) -> Self;
+}
+impl Persisted for Vec<Dump> {
+    fn tap_persist(self, hub: &Hub) -> Self {
+        hub.persist();
+        self
+    }
+}
+
+#[tauri::command]
+pub fn remove_dump(hub: tauri::State<'_, Hub>, dir: String) -> Vec<Dump> {
+    let dumps = {
+        let mut saved = hub.saved.lock().unwrap();
+        saved.dumps.retain(|d| !d.dir.eq_ignore_ascii_case(dir.trim()));
+        if saved.game_dir.eq_ignore_ascii_case(dir.trim()) {
+            saved.game_dir = String::new();
+        }
+        saved.dumps.clone()
+    };
+    hub.persist();
+    dumps
+}
+
+/// The builds on this PC for a project: the one installed, and the ones kept
+/// from before each update.
+#[tauri::command]
+pub fn builds(hub: tauri::State<'_, Hub>, project: Project) -> BuildsInfo {
+    let saved = hub.saved.lock().unwrap().clone();
+    let current = std::fs::read_to_string(built_file(&saved, &project.repo)).ok().map(|s| s.trim().to_string());
+    let mut kept = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(keep_dir(&saved, &project.repo)) {
+        for e in entries.flatten() {
+            let path = e.path();
+            let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let commit = name.trim_start_matches("victory-").trim_end_matches(".exe").to_string();
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            kept.push(KeptBuild { commit, path: path.display().to_string(), size });
+        }
+    }
+    kept.sort_by(|a, b| b.commit.cmp(&a.commit));
+    BuildsInfo { repo: project.repo, current, kept }
+}
+
+/// Puts a kept build back in place (no rebuild: the exe is copied over and the
+/// commit recorded, so an update that broke something is one click away from
+/// being undone).
+#[tauri::command]
+pub fn rollback(hub: tauri::State<'_, Hub>, project: Project, commit: String) -> Result<BuildsInfo, String> {
+    let saved = hub.saved.lock().unwrap().clone();
+    let from = keep_dir(&saved, &project.repo).join(format!("victory-{commit}.exe"));
+    if !from.is_file() {
+        return Err(format!("{} is not there any more", from.display()));
+    }
+    let to = built_exe(&saved, &project.repo);
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&from, &to).map_err(|e| format!("could not put {} back: {e}", to.display()))?;
+    let _ = std::fs::write(built_file(&saved, &project.repo), &commit);
+    hub.remember(&project.repo, RepoState {
+        installed: true,
+        built: Some(commit),
+        remote: None,
+        kind: "built".into(),
+        exe: Some(to.display().to_string()),
+    });
+    Ok(builds(hub, project))
+}
+
+/// The steps a mod repo offers: its `vickihub.json` if it has one, otherwise
+/// the scripts its layout is known for.
+fn mod_steps(dir: &Path) -> (Vec<ModStep>, bool) {
+    if let Ok(text) = std::fs::read_to_string(dir.join("vickihub.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(list) = v["steps"].as_array() {
+                let steps = list
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| {
+                        Some(ModStep {
+                            id: s["id"].as_str().map(str::to_string).unwrap_or_else(|| format!("step{i}")),
+                            name: s["name"].as_str()?.to_string(),
+                            cmd: s["run"].as_str()?.to_string(),
+                            note: s["note"].as_str().unwrap_or("").to_string(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if !steps.is_empty() {
+                    return (steps, true);
+                }
+            }
+        }
+    }
+
+    let mut steps = Vec::new();
+    if dir.join("windows").join("instalar.ps1").is_file() {
+        steps.push(ModStep {
+            id: "windows-look".into(),
+            name: "Windows look: splash, window icon and cursor".into(),
+            cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File windows\\instalar.ps1".into(),
+            note: "Runs the mod's own installer. It does not touch the game files.".into(),
+        });
+    }
+    if dir.join("tools").join("pasta_pc.ps1").is_file() {
+        steps.push(ModStep {
+            id: "mirror".into(),
+            name: "Build a mirror folder with the patched files".into(),
+            cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File tools\\pasta_pc.ps1".into(),
+            note: "Hardlinks your dump and swaps in the patched archives; the dump itself is not written to. Add the folder it makes as a game folder afterwards.".into(),
+        });
+    }
+    (steps, false)
+}
+
+fn mod_info_of(saved: &Saved, entry: &ModEntry) -> Result<ModInfo, String> {
+    let dir = mod_dir(saved, &entry.repo);
+    if !dir.is_dir() {
+        return Err(format!("{} is not on this PC any more", entry.name));
+    }
+    let (steps, declarado) = mod_steps(&dir);
+    Ok(ModInfo {
+        name: entry.name.clone(),
+        repo: entry.repo.clone(),
+        dir: dir.display().to_string(),
+        steps,
+        declarado,
+    })
+}
+
+/// Adds a mod repo: cloned once into the workspace's `mods` folder, never run
+/// by itself.
+#[tauri::command]
+pub async fn add_mod(hub: tauri::State<'_, Hub>, link: String) -> Result<ModInfo, String> {
+    let repo = parse_repo(&link).ok_or("That is not a GitHub repo link (github.com/owner/name).")?;
+    let saved = hub.saved.lock().unwrap().clone();
+    let dir = mod_dir(&saved, &repo);
+    if !dir.join(".git").is_dir() {
+        let _ = std::fs::create_dir_all(mods_dir(&saved));
+        let url = format!("https://github.com/{repo}.git");
+        let mut c = tools::git();
+        c.args(["clone", "--depth", "1"]).arg(&url).arg(&dir);
+        crate::hide_window(&mut c);
+        let out = c.output().map_err(|e| format!("git could not start: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let err = err.lines().last().unwrap_or("git failed").trim().to_string();
+            return Err(format!("could not download {repo}: {err}"));
+        }
+    }
+    let name = repo.split('/').nth(1).unwrap_or(&repo).to_string();
+    let entry = ModEntry { name, repo: repo.clone() };
+    {
+        let mut saved = hub.saved.lock().unwrap();
+        saved.mods.retain(|m| m.repo != repo);
+        saved.mods.push(entry.clone());
+    }
+    hub.persist();
+    let saved = hub.saved.lock().unwrap().clone();
+    mod_info_of(&saved, &entry)
+}
+
+#[tauri::command]
+pub fn mod_info(hub: tauri::State<'_, Hub>, repo: String) -> Result<ModInfo, String> {
+    let saved = hub.saved.lock().unwrap().clone();
+    let entry = saved.mods.iter().find(|m| m.repo == repo).cloned().ok_or("that mod is not added")?;
+    mod_info_of(&saved, &entry)
+}
+
+/// The mod's README, for reading in the window: these repos are wildly
+/// different and the instructions are the only honest description of them.
+#[tauri::command]
+pub fn mod_readme(hub: tauri::State<'_, Hub>, repo: String) -> String {
+    let saved = hub.saved.lock().unwrap().clone();
+    let dir = mod_dir(&saved, &repo);
+    for name in ["README.md", "README.pt-BR.md", "README.txt", "readme.md", "README"] {
+        if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
+            return text.chars().take(20000).collect();
+        }
+    }
+    "(this repo has no README)".into()
+}
+
+#[tauri::command]
+pub fn remove_mod(hub: tauri::State<'_, Hub>, repo: String) -> Vec<ModEntry> {
+    let mods = {
+        let saved = hub.saved.lock().unwrap();
+        let dir = mod_dir(&saved, &repo);
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let mut s = hub.saved.lock().unwrap();
+        s.mods.retain(|m| m.repo != repo);
+        s.mods.clone()
+    };
+    hub.persist();
+    mods
+}
+
+/// Runs one of a mod's steps, its console output going to the launcher's log.
+/// This executes code from a repo the player added — the window asks first.
+#[tauri::command]
+pub fn run_mod_step(app: AppHandle, hub: tauri::State<'_, Hub>, repo: String, step: String) -> Result<(), String> {
+    let saved = hub.saved.lock().unwrap().clone();
+    let entry = saved.mods.iter().find(|m| m.repo == repo).cloned().ok_or("that mod is not added")?;
+    let info = mod_info_of(&saved, &entry)?;
+    let chosen = info.steps.into_iter().find(|s| s.id == step).ok_or("that step is gone")?;
+    begin(&hub, format!("mod:{repo}"))?;
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        let hub = app2.state::<Hub>();
+        stage(&app2, &chosen.name);
+        let _ = app2.emit("log", format!("== {} ({} )", chosen.name, entry.name));
+        let _ = app2.emit("log", format!("   in {}", info.dir));
+        let mut c = Proc::new("cmd");
+        c.args(["/c", &chosen.cmd]);
+        c.current_dir(&info.dir);
+        c.env("VICKIHUB_GAME_DIR", &saved.game_dir);
+        c.env("VICKIHUB_MOD_DIR", &info.dir);
+        let r = run_cmd(&app2, &mut c);
+        end(&hub, &app2, &entry.repo, if r.is_ok() { "Step finished".into() } else { "Step failed".into() }, r);
+    });
+    Ok(())
+}
+
+// ------------------------------------------------------------- save files
+
+#[derive(Serialize)]
+pub struct Backup {
+    pub path: String,
+    /// Seconds since the epoch; the page formats it.
+    pub at: u64,
+    pub size: u64,
+}
+
+#[derive(Serialize)]
+pub struct SavesInfo {
+    pub profile: String,
+    pub dir: String,
+    pub size: u64,
+    pub files: usize,
+    /// Seconds since the epoch of the newest file in there (0 when empty).
+    pub last_write: u64,
+    pub backups: Vec<Backup>,
+    /// Every profile folder that exists, and how much is in it.
+    pub profiles: Vec<(String, u64)>,
+    /// Builds with saves of their own.
+    pub isolated: Vec<String>,
+    /// Save folders left in the old per-build place, worth adopting.
+    pub strays: Vec<(String, String, u64)>,
+}
+
+fn profile_name(saved: &Saved) -> String {
+    let raw = saved.save_profile.trim();
+    if raw.is_empty() {
+        return "main".into();
+    }
+    let clean: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+        .take(40)
+        .collect();
+    let clean = clean.trim().to_string();
+    if clean.is_empty() {
+        "main".into()
+    } else {
+        clean
+    }
+}
+
+fn saves_root(saved: &Saved) -> PathBuf {
+    workspace_of(saved).join("saves")
+}
+
+fn backups_root(saved: &Saved) -> PathBuf {
+    workspace_of(saved).join("saves-backups")
+}
+
+/// Where a build's saves go: the shared profile, unless this build is isolated.
+fn data_dir(saved: &Saved, repo: &str) -> PathBuf {
+    if saved.isolate_saves.iter().any(|r| r == repo) {
+        workspace_of(saved).join("data").join(slug(repo))
+    } else {
+        saves_root(saved).join(profile_name(saved))
+    }
+}
+
+/// Copies a save folder without its scratch space (`temp`, MBs of telemetry).
+fn copy_saves(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let name = e.file_name();
+        if name == "temp" {
+            continue;
+        }
+        let path = e.path();
+        let dest = to.join(&name);
+        if path.is_dir() {
+            copy_saves(&path, &dest)?;
+        } else if e.metadata().map(|m| m.len() < 8 * 1024 * 1024).unwrap_or(false) {
+            let _ = std::fs::copy(&path, &dest);
+        }
+    }
+    Ok(())
+}
+
+fn dir_stats(dir: &Path) -> (u64, usize, u64) {
+    fn walk(dir: &Path, size: &mut u64, files: &mut usize, newest: &mut u64) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                walk(&e.path(), size, files, newest);
+            } else {
+                *size += meta.len();
+                *files += 1;
+                if let Ok(t) = meta.modified() {
+                    if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                        *newest = (*newest).max(d.as_secs());
+                    }
+                }
+            }
+        }
+    }
+    let (mut size, mut files, mut newest) = (0u64, 0usize, 0u64);
+    walk(dir, &mut size, &mut files, &mut newest);
+    (size, files, newest)
+}
+
+fn epoch_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn saves_info(saved: &Saved) -> SavesInfo {
+    let profile = profile_name(saved);
+    let dir = saves_root(saved).join(&profile);
+    let (size, files, last_write) = dir_stats(&dir);
+
+    let mut backups = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(backups_root(saved).join(&profile)) {
+        for e in entries.flatten() {
+            let path = e.path();
+            let at = path
+                .file_name()
+                .and_then(|n| n.to_string_lossy().parse::<u64>().ok())
+                .unwrap_or(0);
+            let (sz, _, _) = dir_stats(&path);
+            backups.push(Backup { path: path.display().to_string(), at, size: sz });
+        }
+    }
+    backups.sort_by(|a, b| b.at.cmp(&a.at));
+
+    let mut profiles = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(saves_root(saved)) {
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                let (sz, _, _) = dir_stats(&e.path());
+                profiles.push((e.file_name().to_string_lossy().to_string(), sz));
+            }
+        }
+    }
+    profiles.sort();
+
+    // Save folders left in the old per-build place, which a shared profile does
+    // not use: worth offering to adopt.
+    let mut strays = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(workspace_of(saved).join("data")) {
+        for e in entries.flatten() {
+            let path = e.path();
+            let label = e.file_name().to_string_lossy().to_string();
+            if path.is_dir() && !label.is_empty() {
+                let (sz, count, _) = dir_stats(&path);
+                if count > 0 {
+                    strays.push((label, path.display().to_string(), sz));
+                }
+            }
+        }
+    }
+    strays.sort();
+
+    SavesInfo {
+        profile,
+        dir: dir.display().to_string(),
+        size,
+        files,
+        last_write,
+        backups,
+        profiles,
+        isolated: saved.isolate_saves.clone(),
+        strays,
+    }
+}
+
+/// A snapshot before anything that could write the saves badly: every launch
+/// and every update. Saves here are kilobytes, so keeping a dozen is nothing.
+fn backup_saves(saved: &Saved, repo: &str) -> Option<PathBuf> {
+    let from = data_dir(saved, repo);
+    if !from.is_dir() {
+        return None;
+    }
+    let (_, files, _) = dir_stats(&from);
+    if files == 0 {
+        return None;
+    }
+    let label = if saved.isolate_saves.iter().any(|r| r == repo) { slug(repo) } else { profile_name(saved) };
+    let dest = backups_root(saved).join(&label).join(epoch_now().to_string());
+    copy_saves(&from, &dest).ok()?;
+
+    // Twelve snapshots is plenty; the oldest go first.
+    if let Ok(entries) = std::fs::read_dir(backups_root(saved).join(&label)) {
+        let mut dirs: Vec<(u64, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let at = e.file_name().to_string_lossy().parse::<u64>().ok()?;
+                Some((at, e.path()))
+            })
+            .collect();
+        dirs.sort();
+        while dirs.len() > 12 {
+            let (_, oldest) = dirs.remove(0);
+            let _ = std::fs::remove_dir_all(oldest);
+        }
+    }
+    Some(dest)
+}
+
+#[tauri::command]
+pub fn saves_info_cmd(hub: tauri::State<'_, Hub>) -> SavesInfo {
+    let saved = hub.saved.lock().unwrap().clone();
+    saves_info(&saved)
+}
+
+#[tauri::command]
+pub fn set_save_profile(hub: tauri::State<'_, Hub>, profile: String) -> SavesInfo {
+    {
+        let mut saved = hub.saved.lock().unwrap();
+        saved.save_profile = profile;
+    }
+    hub.persist();
+    let saved = hub.saved.lock().unwrap().clone();
+    saves_info(&saved)
+}
+
+#[tauri::command]
+pub fn set_saves_isolated(hub: tauri::State<'_, Hub>, repo: String, on: bool) -> SavesInfo {
+    {
+        let mut saved = hub.saved.lock().unwrap();
+        saved.isolate_saves.retain(|r| r != &repo);
+        if on {
+            saved.isolate_saves.push(repo);
+        }
+    }
+    hub.persist();
+    let saved = hub.saved.lock().unwrap().clone();
+    saves_info(&saved)
+}
+
+#[tauri::command]
+pub fn backup_saves_cmd(hub: tauri::State<'_, Hub>, repo: String) -> SavesInfo {
+    let saved = hub.saved.lock().unwrap().clone();
+    let _ = backup_saves(&saved, &repo);
+    saves_info(&saved)
+}
+
+#[tauri::command]
+pub fn restore_backup(hub: tauri::State<'_, Hub>, from: String) -> Result<SavesInfo, String> {
+    let saved = hub.saved.lock().unwrap().clone();
+    let src = PathBuf::from(&from);
+    if !src.is_dir() {
+        return Err(format!("{from} is not there any more"));
+    }
+    let dest = saves_root(&saved).join(profile_name(&saved));
+    // Keep what is being replaced, so a mistaken restore is reversible too.
+    if dest.is_dir() {
+        let keep = backups_root(&saved).join(profile_name(&saved)).join(epoch_now().to_string());
+        let _ = copy_saves(&dest, &keep);
+        std::fs::remove_dir_all(&dest).map_err(|e| format!("could not clear the profile: {e}"))?;
+    }
+    copy_saves(&src, &dest).map_err(|e| format!("could not restore: {e}"))?;
+    Ok(saves_info(&saved))
+}
+
+#[tauri::command]
+pub fn delete_backup(hub: tauri::State<'_, Hub>, path: String) -> SavesInfo {
+    let saved = hub.saved.lock().unwrap().clone();
+    let _ = std::fs::remove_dir_all(PathBuf::from(path));
+    saves_info(&saved)
+}
+
+/// Copies a build's own save folder into the shared profile: the "I already
+/// played, do not make me start over" button.
+#[tauri::command]
+pub fn adopt_saves(hub: tauri::State<'_, Hub>, from: String) -> Result<SavesInfo, String> {
+    let saved = hub.saved.lock().unwrap().clone();
+    let src = PathBuf::from(&from);
+    if !src.is_dir() {
+        return Err(format!("{from} is not there any more"));
+    }
+    let dest = saves_root(&saved).join(profile_name(&saved));
+    copy_saves(&src, &dest).map_err(|e| format!("could not copy those saves in: {e}"))?;
+    Ok(saves_info(&saved))
+}
+
+#[tauri::command]
+pub fn open_saves(hub: tauri::State<'_, Hub>) {
+    let saved = hub.saved.lock().unwrap().clone();
+    let dir = saves_root(&saved).join(profile_name(&saved));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = Proc::new("explorer").arg(dir).spawn();
+}
+
 // ----------------------------------------------------------------- the jobs
 
 #[derive(Clone, Copy, PartialEq)]
@@ -735,22 +1578,57 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
     let url = format!("https://github.com/{}.git", p.repo);
     if dir.join(".git").is_dir() {
         stage(app, "Downloading the new version");
-        let refspec = p.branch.clone().unwrap_or_else(|| "HEAD".into());
+        let refspec = saved.branches.get(&p.repo).cloned().or_else(|| p.branch.clone()).unwrap_or_else(|| "HEAD".into());
         run_cmd(app, tools::git().args(["fetch", "--depth", "1", "origin", &refspec]).current_dir(&dir))?;
         run_cmd(app, tools::git().args(["reset", "--hard", "FETCH_HEAD"]).current_dir(&dir))?;
     } else {
         stage(app, "Downloading the project");
         let mut c = tools::git();
         c.args(["clone", "--depth", "1"]);
-        if let Some(b) = &p.branch {
+        let branch = saved.branches.get(&p.repo).cloned().or_else(|| p.branch.clone());
+        if let Some(b) = &branch {
             c.args(["--branch", b]);
         }
         c.arg(&url).arg(&dir);
         run_cmd(app, &mut c)?;
     }
+    if let Some(kept) = backup_saves(saved, &p.repo) {
+        let _ = app.emit("log", format!("saves backed up to {} before the new build", kept.display()));
+    }
     stage(app, "Building (the first time takes several minutes)");
     let target = target_dir(saved, &p.repo);
     let profile = detect_build_profile(&dir);
+
+    // Keep the exe in place before it is replaced: an update that turns out
+    // worse than the build it replaced is one click away from being undone.
+    let current = built_exe(saved, &p.repo);
+    if current.is_file() {
+        if let Ok(prev) = std::fs::read_to_string(built_file(saved, &p.repo)) {
+            let commit: String = prev.trim().chars().take(12).collect();
+            if !commit.is_empty() {
+                let keep = keep_dir(saved, &p.repo);
+                let dest = keep.join(format!("victory-{commit}.exe"));
+                if !dest.exists() {
+                    let _ = std::fs::create_dir_all(&keep);
+                    if std::fs::copy(&current, &dest).is_ok() {
+                        let _ = app.emit("log", format!("kept the build now in place as {}", dest.display()));
+                    }
+                    // Four keeps is plenty: older ones go, oldest first.
+                    if let Ok(entries) = std::fs::read_dir(&keep) {
+                        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                        paths.sort_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+                        while paths.len() > 4 {
+                            if let Some(oldest) = paths.first().cloned() {
+                                let _ = std::fs::remove_file(&oldest);
+                                paths.remove(0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut c = tools::cargo();
     c.args(["build", "--profile", profile, "-p", "victory", "--target-dir"]);
     c.arg(&target);
@@ -794,13 +1672,10 @@ fn do_uninstall(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), Strin
 
 /// Starts the installed build of `p`.
 fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
-    let exe = match &p.local_exe {
-        Some(e) => PathBuf::from(e),
-        None => built_exe(saved, &p.repo),
+    let exe = match resolve_exe(saved, p) {
+        Some(f) => f.path,
+        None => return Err("this project is not installed yet: press Install".into()),
     };
-    if !exe.is_file() {
-        return Err("this project is not installed yet: press Install".into());
-    }
     if saved.game_dir.trim().is_empty() {
         return Err("choose the folder with your game files first".into());
     }
@@ -816,8 +1691,11 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         c.env("VICTORY_OWN_UPSCALER", "1");
         c.env("VICTORY_RENDER_SCALE", format!("{:.2}", saved.render_scale));
     }
-    let data = ws.join("data").join(slug(&p.repo));
+    let data = data_dir(saved, &p.repo);
     let cache = ws.join("cache").join(slug(&p.repo));
+    if let Some(kept) = backup_saves(saved, &p.repo) {
+        let _ = app.emit("log", format!("saves backed up to {}", kept.display()));
+    }
     let _ = std::fs::create_dir_all(&data);
     let _ = std::fs::create_dir_all(&cache);
     c.env("VICTORY_DATA_DIR", &data);
@@ -875,11 +1753,14 @@ fn start(app: AppHandle, project: Project, kind: Kind) -> Result<(), String> {
             (Err(_), _) => "Failed",
         };
         if kind != Kind::Play && r.is_ok() {
-            hub.repos.lock().unwrap().insert(project.repo.clone(), RepoState {
+            let st = RepoState {
                 installed: kind != Kind::Uninstall,
                 built: std::fs::read_to_string(built_file(&saved, &project.repo)).ok().map(|s| s.trim().to_string()),
                 remote: None,
-            });
+                kind: if kind == Kind::Uninstall { String::new() } else { "built".into() },
+                exe: resolve_exe(&saved, &project).map(|f| f.path.display().to_string()),
+            };
+            hub.remember(&project.repo, st);
         }
         end(&hub, &app2, &project.repo, stage_text.to_string(), r);
     });
@@ -890,6 +1771,29 @@ fn start(app: AppHandle, project: Project, kind: Kind) -> Result<(), String> {
 
 fn stage(app: &AppHandle, text: &str) {
     let _ = app.emit("stage", text.to_string());
+}
+
+/// tracing writes ANSI colour codes; a log panel is not a terminal.
+fn strip_ansi(s: &str) -> String {
+    const ESC: char = '\x1b';
+    if !s.contains(ESC) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ESC && chars.peek() == Some(&'[') {
+            chars.next();
+            for n in chars.by_ref() {
+                if n.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Runs `c`, its output lines to the page's log.
@@ -907,7 +1811,7 @@ fn run_cmd_with(app: &AppHandle, c: &mut Proc, spawned: impl FnOnce(u32)) -> Res
         let app = app.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(r).lines().map_while(Result::ok) {
-                let _ = app.emit("log", line);
+                let _ = app.emit("log", strip_ansi(&line));
             }
         })
     };

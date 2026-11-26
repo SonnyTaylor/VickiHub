@@ -113,6 +113,12 @@ export function SettingsDialog({
             checked={draft.fullscreen}
             onChange={(v) => set("fullscreen", v)}
           />
+          <Toggle
+            label="Update builds by themselves"
+            hint="When a newer commit appears, install it while nothing else is running. The previous build is kept, so you can roll back."
+            checked={draft.auto_update}
+            onChange={(v) => set("auto_update", v)}
+          />
           <Field label="Render scale" hint="Series S runs below native; 0.50 is the tested value.">
             <div className="flex items-center gap-3">
               <input

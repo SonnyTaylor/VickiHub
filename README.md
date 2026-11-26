@@ -56,6 +56,58 @@ cargo build --release
 
 `ui` must be built before the Tauri crate: its `dist/` is compiled into the executable (`build.frontendDist`). For UI work, `npm run dev` serves at `127.0.0.1:1420` and `cargo tauri dev` points the window at it with live reload.
 
+## Made for a scene that moves daily
+
+The port's builds change every few hours, so the launcher is built around
+swapping and updating rather than around one install:
+
+- **Every build on the PC is found and listed.** A `victory.exe` compiled by the
+  launcher, an extracted release ZIP dropped into `repos\`, an exe anywhere on
+  disk — all show as *ready*, each labelled with where it came from. Nothing is
+  re-downloaded to be able to press Play.
+- **Rollback on every update.** Before a project is rebuilt, the working exe is
+  copied to `target\<repo>\keepictory-<commit>.exe` (four kept). A build that
+  turns out slower or broken is one click from the one that worked yesterday.
+- **Updates by themselves, if you want.** A 15-minute check (as upstream did);
+  with *Settings → Update builds by themselves* the newest commit is installed
+  while nothing is running — and the previous build stays kept.
+- **Branches per project.** Track a fork's `dev` branch instead of its default.
+
+## Saves
+
+Saves are the only thing here that cannot be re-downloaded, and every launcher
+in this space names the data folder after the build — so swapping builds used to
+mean starting over. VickiHub gives every build **one shared save profile**
+(`workspace\saves\main`, or any name you type), with:
+
+- **A snapshot before every launch and every update** (`workspace\saves-backups`,
+  twelve kept, kilobytes each — the game's telemetry scratch is excluded).
+- **Adopt** for saves left in an old per-build folder, so nothing is stranded.
+- **Restore** any snapshot, and the profile being replaced is snapshotted first,
+  so even a mistaken restore is reversible.
+- **Isolate** a single build (`Settings`, or the Saves window) when trying a fork
+  you do not trust with the real save.
+
+Saves survive uninstalling: they are the player's, not the build's.
+
+## Mods
+
+Mods in this scene are repos — this one patches `data.rpf` and `platform.ttpf`
+and builds a hardlinked **mirror folder**; that one adds a splash, icon and
+cursor. So instead of pretending they are all one shape:
+
+- **Add by repo link.** Cloned once into `workspace\mods\<repo>`, never run by
+  itself.
+- **Steps are found, not assumed.** A repo can ship a `vickihub.json` naming its
+  steps; otherwise the ones this launcher knows are offered (e.g.
+  `windows\instalar.ps1`, `tools\pasta_pc.ps1`). Each shows the exact command.
+- **The README is readable in the window**, because for most of these it is the
+  only honest documentation.
+- **Nothing runs without a confirmation** that says what it is about to do.
+
+A mod's mirror folder is added as another **game folder** in the action bar, so
+you can swap between stock and modded without touching the dump itself.
+
 ## Features
 
 Both front ends:
@@ -66,7 +118,8 @@ Both front ends:
 - **Install folder:** choose where projects are downloaded and built.
 - **Uninstall:** removes download, build and shader cache. Saves stay.
 - **Game files check:** Play stays off until the folder with your own game files is chosen.
-- **Borderless fullscreen**, the Series S profile, render scale, the "8 GB card" and "brighter shadows" switches, and a free-form `VICTORY_NAME=value` box for experts.
+- **Borderless fullscreen, letterboxed.** An Xbox title renders 16:9; on an ultrawide monitor a window stretched to the whole screen is a stretched picture, and VIctory has no option to fix it. The launcher sizes the game window to 16:9 (or `VICKIHUB_ASPECT=21:9`) and paints a black window behind it, so you get bars rather than distortion. `VICKIHUB_LETTERBOX=0` restores the old stretch.
+- The Series S profile, render scale, the "8 GB card" and "brighter shadows" switches, and a free-form `VICTORY_NAME=value` box for experts.
 
 Anti-virus note: an unsigned Rust binary that spawns `git`, `cargo` and a game executable trips heuristics occasionally — Defender once flagged the release ZIP as `Trojan:Script/Sabsik.EN.A!ml`. If you build it yourself from this tree, that is visible and verifiable.
 
@@ -78,7 +131,8 @@ Anti-virus note: an unsigned Rust binary that spawns `git`, `cargo` and a game e
 
 ## Settings and folders
 
-- Settings: `%LOCALAPPDATA%\VickiHub\settings.json` (the egui build keeps its own in egui's storage, keyed by app name).
+- Settings: `%LOCALAPPDATA%\VickiHub\settings.json`; what each install was last seen as, `state.json` beside it (kept apart, so the window cannot send stale state back). The egui build keeps its settings in egui's own storage, keyed by app name.
+- Saves: `<workspace>\saves\<profile>`, snapshots in `<workspace>\saves-backups\<profile>\<epoch>`. `VICTORY_DATA_DIR` is pointed at the profile, which is why every build sees the same progress.
 - Projects, builds, caches and saves: an adopted `%LOCALAPPDATA%\Mandyhub`, or `%LOCALAPPDATA%\VickiHub`, or whatever *Settings → Install folder* says.
 - Pictures: put your own `.jpg` / `.png` / `.webp` in `%LOCALAPPDATA%\VickiHub\backgrounds` (or `…\Mandyhub\backgrounds`). They cross-fade behind the launcher; without them, the animated scene is shown.
 

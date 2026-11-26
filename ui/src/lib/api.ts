@@ -30,18 +30,62 @@ export type Saved = {
   render_scale: number;
   extra_env: string;
   gpu_filter: number;
+  dumps: Dump[];
+  auto_update: boolean;
+  branches: Record<string, string>;
+  mods: ModEntry[];
+  save_profile: string;
+  isolate_saves: string[];
 };
 
 export type RepoState = {
   installed: boolean;
   built: string | null;
   remote: string | null;
+  /** `built` by VickiHub, `release` from an extracted ZIP, `local` an exe path. */
+  kind: "built" | "release" | "local" | "";
+  exe: string | null;
+};
+
+export type Dump = { name: string; dir: string };
+
+export type ModStep = { id: string; name: string; cmd: string; note: string };
+export type ModInfo = {
+  name: string;
+  repo: string;
+  dir: string;
+  steps: ModStep[];
+  /** The repo shipped a vickihub.json saying what its steps are. */
+  declarado: boolean;
+};
+export type ModEntry = { name: string; repo: string };
+
+export type KeptBuild = { commit: string; path: string; size: number };
+export type BuildsInfo = { repo: string; current: string | null; kept: KeptBuild[] };
+
+export type Backup = { path: string; at: number; size: number };
+export type SavesInfo = {
+  profile: string;
+  dir: string;
+  size: number;
+  files: number;
+  last_write: number;
+  backups: Backup[];
+  profiles: [string, number][];
+  isolated: string[];
+  strays: [string, string, number][];
 };
 
 export type FileItem = { name: string; ok: boolean };
 export type FilesCheck = { dir: string; empty: boolean; ok: boolean; items: FileItem[] };
 export type ToolsInfo = { ready: boolean; missing: string[] };
-export type Bootstrap = { saved: Saved; workspace: string; tools: ToolsInfo };
+export type Bootstrap = {
+  saved: Saved;
+  workspace: string;
+  tools: ToolsInfo;
+  /** What each install looked like last run: badges paint before any probe. */
+  states: Record<string, RepoState>;
+};
 
 export type DoneEvent = { repo: string; stage: string; failed: boolean };
 
@@ -60,6 +104,26 @@ export const api = {
   detectTools: () => invoke<ToolsInfo>("detect_tools"),
   backgrounds: () => invoke<string[]>("backgrounds"),
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  openProjectFolder: (project: Project) => invoke<void>("open_project_folder", { project }),
+  scanBuilds: () => invoke<Project[]>("scan_builds"),
+  builds: (project: Project) => invoke<BuildsInfo>("builds", { project }),
+  rollback: (project: Project, commit: string) => invoke<BuildsInfo>("rollback", { project, commit }),
+  setDump: (dir: string) => invoke<Saved>("set_dump", { dir }),
+  addDump: (name: string, dir: string) => invoke<Dump[]>("add_dump", { name, dir }),
+  removeDump: (dir: string) => invoke<Dump[]>("remove_dump", { dir }),
+  addMod: (link: string) => invoke<ModInfo>("add_mod", { link }),
+  modInfo: (repo: string) => invoke<ModInfo>("mod_info", { repo }),
+  modReadme: (repo: string) => invoke<string>("mod_readme", { repo }),
+  removeMod: (repo: string) => invoke<ModEntry[]>("remove_mod", { repo }),
+  runModStep: (repo: string, step: string) => invoke<void>("run_mod_step", { repo, step }),
+  saves: () => invoke<SavesInfo>("saves_info_cmd"),
+  setSaveProfile: (profile: string) => invoke<SavesInfo>("set_save_profile", { profile }),
+  setSavesIsolated: (repo: string, on: boolean) => invoke<SavesInfo>("set_saves_isolated", { repo, on }),
+  backupSaves: (repo: string) => invoke<SavesInfo>("backup_saves_cmd", { repo }),
+  restoreBackup: (from: string) => invoke<SavesInfo>("restore_backup", { from }),
+  deleteBackup: (path: string) => invoke<SavesInfo>("delete_backup", { path }),
+  adoptSaves: (from: string) => invoke<SavesInfo>("adopt_saves", { from }),
+  openSaves: () => invoke<void>("open_saves"),
   install: (project: Project) => invoke<void>("install", { project }),
   play: (project: Project) => invoke<void>("play", { project }),
   uninstall: (project: Project) => invoke<void>("uninstall", { project }),

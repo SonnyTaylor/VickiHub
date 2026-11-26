@@ -9,6 +9,8 @@ import { Detail } from "@/components/Detail";
 import { ActionBar } from "@/components/ActionBar";
 import { LogPanel, type LogLine } from "@/components/LogPanel";
 import { FilesDialog, SettingsDialog } from "@/components/SettingsDialog";
+import { SavesDialog } from "@/components/SavesDialog";
+import { ModsDialog } from "@/components/ModsDialog";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/pane";
 import {
@@ -19,6 +21,7 @@ import {
   type RepoState,
   type Saved,
   type ToolsInfo,
+  type ModEntry,
 } from "@/lib/api";
 
 export default function App() {
@@ -38,6 +41,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [images, setImages] = useState<string[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [savesOpen, setSavesOpen] = useState(false);
+  const [modsOpen, setModsOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
   const logId = useRef(0);
 
   const all = useMemo(() => {
@@ -76,6 +83,7 @@ export default function App() {
         setWorkspace(b.workspace);
         setTools(b.tools);
         setSelected(b.saved.selected ?? null);
+        setStates(b.states ?? {});
         setFiles(await api.checkFiles(b.saved.game_dir));
       } catch (e) {
         setError(String(e));
@@ -87,24 +95,57 @@ export default function App() {
 
   // What each project has on this PC and online, one at a time so the disk and
   // the network are not hammered while the list is being read.
+  const probeAll = useCallback(async (list: Project[], alive: () => boolean) => {
+    for (const p of list) {
+      if (!alive()) return;
+      try {
+        const st = await api.probe(p);
+        if (alive()) setStates((s) => ({ ...s, [p.repo]: st }));
+      } catch {
+        /* unreachable repo: leave it unknown */
+      }
+    }
+  }, []);
+
   useEffect(() => {
     if (all.length === 0) return;
     let cancelled = false;
-    (async () => {
-      for (const p of all) {
-        if (cancelled) return;
-        try {
-          const st = await api.probe(p);
-          if (!cancelled) setStates((s) => ({ ...s, [p.repo]: st }));
-        } catch {
-          /* unreachable repo: leave it unknown */
-        }
-      }
-    })();
+    void probeAll(all, () => !cancelled);
     return () => {
       cancelled = true;
     };
-  }, [all]);
+  }, [all, probeAll]);
+
+  // Auto-update: the 15-minute pass found something newer and the switch is on.
+  // Only when the launcher is idle and the game is not the thing being played.
+  const autoRan = useRef<string | null>(null);
+  useEffect(() => {
+    if (!saved?.auto_update || busy) return;
+    const stale = all.find((p) => {
+      const st = states[p.repo];
+      return (
+        st?.installed &&
+        st.kind === "built" &&
+        st.remote &&
+        st.built &&
+        st.built !== st.remote &&
+        !saved.later.some(([r, c]) => r === p.repo && c === st.remote)
+      );
+    });
+    if (stale && autoRan.current !== `${stale.repo}:${states[stale.repo]?.remote}`) {
+      autoRan.current = `${stale.repo}:${states[stale.repo]?.remote}`;
+      pushLog(`== auto-update: ${stale.name}`);
+      void run("install", stale);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [states, saved?.auto_update, busy]);
+
+  // Upstream checked every 15 minutes; so does this, quietly, while open.
+  useEffect(() => {
+    if (all.length === 0) return;
+    const id = window.setInterval(() => void probeAll(all, () => true), 15 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [all, probeAll]);
 
   // The jobs talk back through three events.
   useEffect(() => {
@@ -126,13 +167,14 @@ export default function App() {
     };
   }, [all, pushLog]);
 
-  async function run(kind: "install" | "play" | "uninstall") {
-    if (!project) return;
+  async function run(kind: "install" | "play" | "uninstall", target?: Project) {
+    const which = target ?? project;
+    if (!which) return;
     setBusy(true);
     setLogOpen(true);
     setStage(kind === "play" ? "Playing" : "Starting");
     try {
-      await api[kind](project);
+      await api[kind](which);
     } catch (e) {
       setBusy(false);
       pushLog(`ERROR: ${e}`);
@@ -189,6 +231,42 @@ export default function App() {
     setSelected(p.repo);
   }
 
+  async function scan() {
+    setScanning(true);
+    setLogOpen(true);
+    try {
+      const custom = await api.scanBuilds();
+      setSaved((s) => (s ? { ...s, custom } : s));
+      const locals = custom.filter((c) => c.local_exe);
+      pushLog(
+        locals.length === 0
+          ? "== Scanned: no victory.exe found yet (install a project, or drop an extracted release in the workspace)"
+          : `== Scanned: ${locals.length} build${locals.length === 1 ? "" : "s"} ready to play`,
+      );
+      for (const c of locals) pushLog(`   ${c.name}  ${c.local_exe}`);
+    } catch (e) {
+      pushLog(`ERROR: ${e}`);
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function pickDump(dir: string) {
+    if (!dir) return;
+    const s = await api.setDump(dir);
+    setSaved(s);
+    setFiles(await api.checkFiles(dir));
+  }
+
+  /** Another game folder kept alongside this one: a mod's mirror, usually. */
+  async function addDump() {
+    const dir = await api.pickFolder("Add a game folder (a mod's mirror folder, for instance)");
+    if (!dir) return;
+    const dumps = await api.addDump("", dir);
+    setSaved((s) => (s ? { ...s, dumps, game_dir: dir } : s));
+    setFiles(await api.checkFiles(dir));
+  }
+
   async function toolsAgain() {
     setTools(await api.detectTools());
   }
@@ -203,6 +281,41 @@ export default function App() {
       pushLog(`ERROR: ${e}`);
     }
   }
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const typing =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && (e.key === "f" || e.key === "k")) {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+        return;
+      }
+      if (typing) return;
+      if (e.key === "/") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const i = all.findIndex((p) => p.repo === selected);
+        const next = e.key === "ArrowDown" ? Math.min(all.length - 1, i + 1) : Math.max(0, i - 1);
+        if (all[next]) select(all[next].repo);
+        return;
+      }
+      if (e.key === "Enter" && project) {
+        const ready = states[project.repo]?.installed;
+        void (ready && files?.ok ? run("play") : run("install"));
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all, selected, project, states, files]);
 
   return (
     <TooltipProvider delayDuration={350}>
@@ -222,6 +335,12 @@ export default function App() {
             onAddCustom={addCustom}
             onAddLocal={addLocal}
             onSettings={() => setSettingsOpen(true)}
+            onScan={scan}
+            scanning={scanning}
+            searchRef={searchRef}
+            onOpenMods={() => setModsOpen(true)}
+            onOpenSaves={() => setSavesOpen(true)}
+            modCount={saved?.mods.length ?? 0}
             onRemoveCustom={removeCustom}
             onInstallTools={installTools}
           />
@@ -232,7 +351,10 @@ export default function App() {
                 project={project}
                 state={state}
                 busy={busy}
-                onOpenFolder={() => project && api.openPath(project.local_exe ?? workspace)}
+                files={files}
+                onChooseFolder={chooseFolder}
+                onFindGame={findGame}
+                onOpenFolder={() => project && api.openProjectFolder(project)}
                 onUninstall={() => run("uninstall")}
                 onDeferUpdate={() => {
                   if (project && state?.remote) {
@@ -257,6 +379,10 @@ export default function App() {
               onChooseFolder={chooseFolder}
               onFindGame={findGame}
               onShowFiles={() => setFilesOpen(true)}
+              dumps={saved?.dumps ?? []}
+              onPickDump={pickDump}
+              onAddDump={addDump}
+              onOpenSaves={() => setSavesOpen(true)}
             />
 
             <LogPanel
@@ -283,6 +409,22 @@ export default function App() {
           }}
           onDetectTools={toolsAgain}
           onInstallTools={installTools}
+        />
+
+        <SavesDialog
+          open={savesOpen}
+          onOpenChange={setSavesOpen}
+          project={project}
+          installed={all.filter((p) => states[p.repo]?.installed && states[p.repo]?.kind === "built")}
+          onLog={pushLog}
+        />
+
+        <ModsDialog
+          open={modsOpen}
+          onOpenChange={setModsOpen}
+          mods={saved?.mods ?? []}
+          onMods={(mods: ModEntry[]) => setSaved((s) => (s ? { ...s, mods } : s))}
+          onLog={pushLog}
         />
 
         <FilesDialog

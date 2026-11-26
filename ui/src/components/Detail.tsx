@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { api, type BuildsInfo } from "@/lib/api";
 import {
   ArrowUpRight,
   Boxes,
@@ -12,7 +14,9 @@ import {
   Timer,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import type { FilesCheck } from "@/lib/api";
 import { Separator } from "@/components/ui/pane";
 import { gpuVariant } from "@/components/ProjectRow";
 import { cn } from "@/lib/utils";
@@ -25,6 +29,9 @@ export function Detail({
   onUninstall,
   onDeferUpdate,
   busy,
+  files,
+  onChooseFolder,
+  onFindGame,
 }: {
   project: Project | null;
   state?: RepoState;
@@ -32,8 +39,11 @@ export function Detail({
   onUninstall: () => void;
   onDeferUpdate: () => void;
   busy: boolean;
+  files: FilesCheck | null;
+  onChooseFolder: () => void;
+  onFindGame: () => void;
 }) {
-  if (!project) return <Empty />;
+  if (!project) return <Empty files={files} onChooseFolder={onChooseFolder} onFindGame={onFindGame} />;
 
   const hasUpdate =
     !!state?.installed && !!state.remote && !!state.built && state.built !== "local" && state.built !== state.remote;
@@ -135,6 +145,8 @@ export function Detail({
           </div>
         )}
 
+        {state?.installed && <BuildsBlock project={project} state={state} />}
+
         {hasUpdate && (
           <div className="mt-3 flex items-center gap-2 rounded-xl border border-neon-orange/25 bg-neon-orange/[0.07] px-3.5 py-2.5">
             <Boxes className="h-4 w-4 shrink-0 text-neon-orange" />
@@ -161,6 +173,75 @@ export function Detail({
         <Info className="h-3.5 w-3.5" />
         No game files are included or downloaded: you supply your own copy.
       </div>
+    </div>
+  );
+}
+
+/**
+ * What is installed, where it came from, and the builds kept from before each
+ * update. These land here at an absurd rate; being one click from the build
+ * that worked yesterday is the point.
+ */
+function BuildsBlock({ project, state }: { project: Project; state: RepoState }) {
+  const [info, setInfo] = useState<BuildsInfo | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (state.kind === "local") return;
+    void api.builds(project).then(setInfo).catch(() => setInfo(null));
+  }, [project, state.kind, state.built]);
+
+  const kindLabel =
+    state.kind === "built"
+      ? "built here"
+      : state.kind === "release"
+        ? "extracted release — playable, nothing was compiled"
+        : state.kind === "local"
+          ? "local exe"
+          : "";
+
+  return (
+    <div className="mt-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-2.5">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/80">build</span>
+        {kindLabel && <Badge variant={state.kind === "built" ? "verified" : "orange"}>{kindLabel}</Badge>}
+        {state.built && state.built !== "local" && (
+          <span className="font-mono text-[11px] text-muted-foreground">{state.built.slice(0, 10)}</span>
+        )}
+        {state.exe && (
+          <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground/60" title={state.exe}>
+            {state.exe}
+          </span>
+        )}
+      </div>
+
+      {info && info.kept.length > 0 && (
+        <div className="mt-2 space-y-1">
+          <p className="text-[10.5px] uppercase tracking-[0.16em] text-muted-foreground/60">kept from before</p>
+          {info.kept.map((k) => (
+            <div key={k.path} className="flex items-center gap-2">
+              <span className="font-mono text-[11px] text-muted-foreground">{k.commit.slice(0, 10)}</span>
+              <span className="font-mono text-[10px] text-muted-foreground/60">{Math.round(k.size / 1048576)} MB</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="ml-auto h-6 px-2 text-[10.5px]"
+                disabled={busy === k.commit}
+                onClick={async () => {
+                  setBusy(k.commit);
+                  try {
+                    setInfo(await api.rollback(project, k.commit));
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                <RotateCcw className="h-3 w-3" /> {busy === k.commit ? "Restoring…" : "Use this one"}
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -200,7 +281,15 @@ function Stat({
   );
 }
 
-function Empty() {
+function Empty({
+  files,
+  onChooseFolder,
+  onFindGame,
+}: {
+  files: FilesCheck | null;
+  onChooseFolder: () => void;
+  onFindGame: () => void;
+}) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-5 px-10 text-center">
       <div className="relative">
@@ -224,6 +313,23 @@ function Empty() {
           Each one is downloaded and built on this PC once, then stays installed. Your game files stay yours.
         </p>
       </div>
+
+      {!files?.ok && (
+        <div className="mt-1 flex flex-col items-center gap-2 rounded-2xl border border-white/[0.07] bg-white/[0.02] px-5 py-4">
+          <p className="text-[12.5px] font-medium text-neon-orange">Your game folder is not chosen yet</p>
+          <p className="max-w-[42ch] text-[11.5px] text-muted-foreground">
+            Play stays off until the folder holding game_scarlett_master.exe and its archives is picked.
+          </p>
+          <div className="mt-1 flex gap-2">
+            <Button variant="brand" size="sm" onClick={onChooseFolder}>
+              Choose game folder
+            </Button>
+            <Button variant="outline" size="sm" onClick={onFindGame}>
+              Find it for me
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

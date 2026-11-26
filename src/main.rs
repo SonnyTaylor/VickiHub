@@ -316,17 +316,19 @@ fn workspace() -> PathBuf {
 /// it is, under its own name: its repos, builds and shader caches are gigabytes
 /// that nobody wants to download and compile again, and moving a folder the
 /// running game may be reading is not worth the risk.
+///
+/// What counts is whether a folder holds projects, not whether it exists: ours
+/// appears as soon as the first setting is written, and treating that as "the
+/// workspace" would start empty with a previous build sitting next door.
 fn default_workspace() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let own = base.join("VickiHub");
-    if own.exists() {
+    let forked = base.join("Mandyhub");
+    let holds_projects = |d: &Path| d.join("repos").is_dir() || d.join("target").is_dir() || d.join("cache").is_dir();
+    if holds_projects(&own) || !holds_projects(&forked) {
         return own;
     }
-    let forked = base.join("Mandyhub");
-    if forked.is_dir() {
-        return forked;
-    }
-    own
+    forked
 }
 
 /// The install folder the player chose, if any.

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { HardDrive, Loader2, Plus, RefreshCw, Search, Settings as SettingsIcon, Trash2, Wrench } from "lucide-react";
+import type { RefObject } from "react";
+import { HardDrive, Loader2, Plus, Puzzle, Radar, RefreshCw, Save, Search, Settings as SettingsIcon, Trash2, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ProjectRow } from "@/components/ProjectRow";
@@ -20,6 +21,12 @@ export function Sidebar({
   onAddCustom,
   onAddLocal,
   onSettings,
+  onScan,
+  scanning,
+  searchRef,
+  onOpenMods,
+  onOpenSaves,
+  modCount,
   onRemoveCustom,
   onInstallTools,
 }: {
@@ -34,6 +41,12 @@ export function Sidebar({
   onAddCustom: (link: string) => Promise<void>;
   onAddLocal: () => Promise<void>;
   onSettings: () => void;
+  onScan: () => void;
+  scanning: boolean;
+  onOpenMods: () => void;
+  onOpenSaves: () => void;
+  modCount: number;
+  searchRef?: RefObject<HTMLInputElement>;
   onRemoveCustom: (repo: string) => void;
   onInstallTools: () => void;
 }) {
@@ -93,6 +106,7 @@ export function Sidebar({
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
+              ref={searchRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search projects"
@@ -186,6 +200,40 @@ export function Sidebar({
             </div>
           ))}
         </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 border-t border-white/[0.06] px-4 py-2.5">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-8 justify-start gap-1.5 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+          onClick={onScan}
+          disabled={scanning}
+          title="Find victory.exe builds already on this PC (no download, no build)"
+        >
+          {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}
+          Scan
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-8 justify-start gap-1.5 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+          onClick={onOpenMods}
+          title="Mod repos: clones, steps and their READMEs"
+        >
+          <Puzzle className="h-3.5 w-3.5" />
+          Mods{modCount > 0 ? ` (${modCount})` : ""}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="col-span-2 h-8 justify-start gap-1.5 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+          onClick={onOpenSaves}
+          title="Save profile, snapshots and isolated builds"
+        >
+          <Save className="h-3.5 w-3.5" />
+          Saves, snapshots & profiles
+        </Button>
       </div>
 
       {tools && !tools.ready && (
