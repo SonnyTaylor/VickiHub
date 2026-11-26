@@ -43,7 +43,7 @@ export type RepoState = {
   built: string | null;
   remote: string | null;
   /** `built` by VickiHub, `release` from an extracted ZIP, `local` an exe path. */
-  kind: "built" | "release" | "local" | "";
+  kind: "built" | "release" | "local" | "recipe" | "";
   exe: string | null;
   /** What this build actually did here, from its own frame reports. */
   last_fps: number | null;
@@ -53,6 +53,8 @@ export type RepoState = {
   last_played: number | null;
   best_fps: number | null;
   worst_fps: number | null;
+  /** `vickihub.json` or `built-in recipe` when the project is not the default shape. */
+  recipe: string | null;
 };
 
 export type PlayedEvent = {

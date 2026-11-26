@@ -24,6 +24,88 @@ use crate::tools;
 
 pub const PORTWATCH: &str = "https://portwatch-vi.xyz/data/tracker.json";
 
+/// How a project builds and runs, read from a `vickihub.json` in its repo, or
+/// from the recipes below for the projects known to need one.
+///
+/// Not every project is a workspace with a `victory` binary at its root: one has
+/// its runtime under `runtimeictory` and needs two `/EXPORT` link args or the
+/// Agility SDK never loads. A launcher that assumes one shape can only run the
+/// projects that happen to fit it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Manifest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub build: BuildSpec,
+    #[serde(default)]
+    pub runtime: RuntimeSpec,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BuildSpec {
+    #[serde(default)]
+    pub steps: Vec<RecipeStep>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RecipeStep {
+    pub name: String,
+    /// A command line, run through `cmd /c` in the repo (or `cwd`).
+    pub run: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Skip the step when this path (relative to the repo) already exists.
+    #[serde(default, alias = "skipIf")]
+    pub skip_if: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RuntimeSpec {
+    /// The exe to start, relative to the repo root.
+    #[serde(default)]
+    pub exe: Option<String>,
+    /// Arguments; `${GAME_EXE}`, `${GAME_DIR}`, `${REPO_DIR}`, `${CACHE_DIR}` and
+    /// `${DATA_DIR}` are substituted.
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    /// Steps to run once, before the first launch (a precompile, say).
+    #[serde(default)]
+    pub setup: Vec<RecipeStep>,
+}
+
+/// Recipes for projects whose own instructions do not fit the default shape.
+/// A `vickihub.json` in the repo always wins over these.
+const KNOWN_RECIPES: &[(&str, &str)] = &[(
+    "ZigZagBoi1/ScarlettPort",
+    include_str!("../recipes/scarlettport.json"),
+)];
+
+/// The manifest in force for a repo, and where it came from.
+pub fn manifest_for(saved: &Saved, repo: &str) -> Option<(Manifest, String)> {
+    let dir = repo_dir(saved, repo);
+    if let Ok(text) = std::fs::read_to_string(dir.join("vickihub.json")) {
+        if let Ok(m) = serde_json::from_str::<Manifest>(&text) {
+            return Some((m, "vickihub.json".to_string()));
+        }
+    }
+    KNOWN_RECIPES
+        .iter()
+        .find(|(r, _)| *r == repo)
+        .and_then(|(_, json)| serde_json::from_str::<Manifest>(json).ok())
+        .map(|m| (m, "built-in recipe".to_string()))
+}
+
+/// `${GAME_EXE}` and friends, filled in.
+fn expand(text: &str, vars: &[(&str, String)]) -> String {
+    let mut out = text.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("${{{k}}}"), v);
+    }
+    out
+}
+
 /// Upstream repositories that are gone, and unmodified mirrors of them. GitHub
 /// removes a repo and every fork's link still points at it; a mirror is the only
 /// way the build survives, so the launcher knows where to look instead of
@@ -199,6 +281,10 @@ pub struct RepoState {
     /// loading screens, and the worst frame is what a player remembers.
     #[serde(default)]
     pub worst_fps: Option<f64>,
+    /// The recipe this project is built and run by, when it is not the default
+    /// VIctory shape: `vickihub.json` or `built-in recipe`.
+    #[serde(default)]
+    pub recipe: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -479,6 +565,7 @@ fn repo_state(saved: &Saved, p: &Project) -> RepoState {
         remote: remote_head(saved, p),
         kind: found.as_ref().map(|f| f.kind.clone()).unwrap_or_default(),
         exe: found.map(|f| f.path.display().to_string()),
+        recipe: manifest_for(saved, &p.repo).map(|(_, from)| from),
         ..RepoState::default()
     }
 }
@@ -499,6 +586,15 @@ fn resolve_exe(saved: &Saved, p: &Project) -> Option<Found> {
     if let Some(exe) = &p.local_exe {
         let path = PathBuf::from(exe);
         return path.is_file().then(|| Found { path, kind: "local".into() });
+    }
+    // A project that describes itself: its own exe is the one to start.
+    if let Some((m, _)) = manifest_for(saved, &p.repo) {
+        if let Some(rel) = m.runtime.exe {
+            let path = repo_dir(saved, &p.repo).join(rel.trim_start_matches(['\\', '/']));
+            if path.is_file() {
+                return Some(Found { path, kind: "recipe".into() });
+            }
+        }
     }
     let built = built_exe(saved, &p.repo);
     if built.is_file() {
@@ -1775,6 +1871,42 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
     if let Some(kept) = backup_saves(saved, &p.repo) {
         let _ = app.emit("log", format!("saves backed up to {} before the new build", kept.display()));
     }
+
+    // A project that describes how it builds is built that way. Everything below
+    // this point assumes the plain VIctory shape (a `victory` binary at the root
+    // of a cargo workspace), which is not every project.
+    if let Some((manifest, from)) = manifest_for(saved, &p.repo) {
+        if !manifest.build.steps.is_empty() {
+            let _ = app.emit("log", format!("building by its own recipe ({from})"));
+            for step in &manifest.build.steps {
+                if let Some(skip) = &step.skip_if {
+                    let marker = dir.join(skip.trim_start_matches(std::path::is_separator));
+                    if marker.exists() {
+                        let _ = app.emit("log", format!("skipping \"{}\" ({} is there)", step.name, skip));
+                        continue;
+                    }
+                }
+                stage(app, &step.name);
+                let mut c = Proc::new("cmd");
+                c.args(["/c", &step.run]);
+                c.current_dir(match &step.cwd {
+                    Some(sub) => dir.join(sub.trim_start_matches(std::path::is_separator)),
+                    None => dir.clone(),
+                });
+                c.env("VICKIHUB_GAME_DIR", &saved.game_dir);
+                c.env("VICKIHUB_REPO_DIR", &dir);
+                run_cmd(app, &mut c)?;
+            }
+            let mut c = tools::git();
+            c.args(["rev-parse", "HEAD"]).current_dir(&dir);
+            crate::hide_window(&mut c);
+            if let Ok(out) = c.output() {
+                let _ = std::fs::write(built_file(saved, &p.repo), String::from_utf8_lossy(&out.stdout).trim());
+            }
+            return Ok(());
+        }
+    }
+
     stage(app, "Building (the first time takes several minutes)");
     let target = target_dir(saved, &p.repo);
     let profile = detect_build_profile(&dir);
@@ -1861,12 +1993,57 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
     }
     stage(app, "Playing");
     let ws = workspace_of(saved);
+    let manifest = manifest_for(saved, &p.repo);
+    let game_exe = PathBuf::from(&saved.game_dir).join(EXE_NAME);
+    let vars: Vec<(&str, String)> = vec![
+        ("GAME_EXE", game_exe.display().to_string()),
+        ("GAME_DIR", saved.game_dir.clone()),
+        ("REPO_DIR", repo_dir(saved, &p.repo).display().to_string()),
+        ("CACHE_DIR", ws.join("cache").join(slug(&p.repo)).display().to_string()),
+        ("DATA_DIR", data_dir(saved, &p.repo).display().to_string()),
+    ];
+
+    // One-time steps a recipe asks for before the first run (a shader precompile).
+    if let Some((m, _)) = &manifest {
+        for step in &m.runtime.setup {
+            let marker = target_dir(saved, &p.repo).join(format!(".setup-{}", step.name.replace([' ', '/'], "_")));
+            if marker.exists() {
+                continue;
+            }
+            stage(app, &step.name);
+            let mut c = Proc::new("cmd");
+            c.args(["/c", &expand(&step.run, &vars)]);
+            c.current_dir(&repo_dir(saved, &p.repo));
+            c.env("VICKIHUB_GAME_DIR", &saved.game_dir);
+            run_cmd(app, &mut c)?;
+            let _ = std::fs::create_dir_all(marker.parent().unwrap_or(&workspace_of(saved)));
+            let _ = std::fs::write(&marker, "done");
+        }
+    }
+
     let mut c = Proc::new(&exe);
-    c.arg("run").arg(PathBuf::from(&saved.game_dir).join(EXE_NAME)).arg("--execute");
+    match manifest.as_ref().map(|(m, _)| &m.runtime) {
+        Some(rt) if !rt.args.is_empty() => {
+            for a in &rt.args {
+                c.arg(expand(a, &vars));
+            }
+        }
+        _ => {
+            c.arg("run").arg(&game_exe).arg("--execute");
+        }
+    }
     for (k, v) in detect_launch_env(&repo_dir(saved, &p.repo)) {
         c.env(k, v);
     }
-    if saved.series_s {
+    if let Some((m, _)) = &manifest {
+        for (k, v) in &m.runtime.env {
+            c.env(k, expand(v, &vars));
+        }
+    }
+    // The console profile and render scale are ours to set only when the recipe
+    // does not already say how it wants to be started.
+    let recipe_has_args = manifest.as_ref().map(|(m, _)| !m.runtime.args.is_empty()).unwrap_or(false);
+    if saved.series_s && !recipe_has_args {
         c.args(["--console", "series-s"]);
         c.env("VICTORY_OWN_UPSCALER", "1");
         c.env("VICTORY_RENDER_SCALE", format!("{:.2}", saved.render_scale));
@@ -2151,3 +2328,7 @@ mod tests {
         assert!(Session::default().summary().is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "manifest_tests.rs"]
+mod manifest_tests;

@@ -217,13 +217,17 @@ function BuildsBlock({
         ? "extracted release — playable, nothing was compiled"
         : state.kind === "local"
           ? "local exe"
-          : "";
+          : state.kind === "recipe"
+            ? `built by its own recipe${state.recipe ? ` (${state.recipe})` : ""}`
+            : "";
 
   return (
     <div className="mt-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/80">build</span>
-        {kindLabel && <Badge variant={state.kind === "built" ? "verified" : "orange"}>{kindLabel}</Badge>}
+        {kindLabel && (
+          <Badge variant={state.kind === "built" || state.kind === "recipe" ? "verified" : "orange"}>{kindLabel}</Badge>
+        )}
         {state.built && state.built !== "local" && (
           <span className="font-mono text-[11px] text-muted-foreground">{state.built.slice(0, 10)}</span>
         )}

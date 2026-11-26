@@ -1,0 +1,22 @@
+{
+  "name": "ScarlettPort",
+  "build": {
+    "steps": [
+      {
+        "name": "Set up and build the VIctory-based runtime (Agility SDK)",
+        "run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\setup-victory.ps1"
+      }
+    ]
+  },
+  "runtime": {
+    "exe": "runtime\\victory\\target\\release\\victory.exe",
+    "args": ["run", "${GAME_EXE}", "--execute", "--console", "series-s"],
+    "env": {
+      "VICTORY_OWN_UPSCALER": "1",
+      "VICTORY_NO_WATCHDOG": "1",
+      "VICTORY_RELAY": "2",
+      "VICTORY_SYNC_PRECISE": "1",
+      "VICTORY_READ_SETTLE_PRECISE": "1"
+    }
+  }
+}
