@@ -46,6 +46,8 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
   /** The repo whose last run ended badly, for the rollback offer. */
   const [crashed, setCrashed] = useState<string | null>(null);
+  /** Unattended run: close the window (with an exit code) when the job ends. */
+  const exitAfter = useRef(false);
   const [savesOpen, setSavesOpen] = useState(false);
   const [modsOpen, setModsOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -58,6 +60,8 @@ export default function App() {
   }, [projects, saved?.custom]);
 
   const project = useMemo(() => all.find((p) => p.repo === selected) ?? null, [all, selected]);
+  const allRef = useRef<Project[]>([]);
+  allRef.current = all;
   const state = selected ? states[selected] : undefined;
 
   const pushLog = useCallback((text: string) => {
@@ -95,6 +99,21 @@ export default function App() {
       }
       setImages(await api.backgrounds().catch(() => []));
       await refresh();
+      const job = await api.startupDo().catch(() => null);
+      if (job) {
+        exitAfter.current = await api.exitAfterJob().catch(() => false);
+        const [kind, repo] = job.split(":", 2);
+        if ((kind === "install" || kind === "play") && repo) {
+          let target: Project | null = null;
+          for (let i = 0; i < 40 && !target; i++) {
+            target = allRef.current.find((p) => p.repo === repo) ?? null;
+            if (!target) await new Promise((r) => setTimeout(r, 250));
+          }
+          if (!target) target = await api.addCustom(repo);
+          pushLog(`== unattended: ${kind} ${repo}`);
+          void run(kind as "install" | "play", target);
+        }
+      }
       const ask = await api.startupDialog().catch(() => null);
       if (ask === "saves") setSavesOpen(true);
       if (ask === "mods") setModsOpen(true);
@@ -200,6 +219,7 @@ export default function App() {
         const p = all.find((x) => x.repo === repo);
         if (p) api.probe(p).then((st) => setStates((s) => ({ ...s, [repo]: st }))).catch(() => {});
         if (e.payload.failed) setLogOpen(true);
+        if (exitAfter.current) setTimeout(() => void api.quit(e.payload.failed ? 1 : 0), 400);
       }),
     ];
     return () => {

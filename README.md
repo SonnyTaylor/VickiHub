@@ -142,6 +142,22 @@ Both front ends:
 
 Anti-virus note: an unsigned Rust binary that spawns `git`, `cargo` and a game executable trips heuristics occasionally — Defender once flagged the release ZIP as `Trojan:Script/Sabsik.EN.A!ml`. If you build it yourself from this tree, that is visible and verifiable.
 
+## Unattended runs
+
+An install can be driven without anyone clicking, which is how the install path
+gets tested:
+
+```powershell
+$env:VICKIHUB_DO = 'install:ZigZagBoi1/ScarlettPort'   # or 'play:owner/repo'
+$env:VICKIHUB_EXIT_AFTER = '1'
+.ickihub-tauri.exe
+```
+
+The window opens, runs that one job, and closes with exit code 0 when it worked
+(or 1 when the job failed). Everything it did is in
+`%LOCALAPPDATA%\VickiHub\logs\session-<epoch>.log`, written line by line as it
+happens — including when the window is closed while a build is still going.
+
 ## Requirements
 
 - Windows 10 or 11, 64-bit. The Tauri front end needs the WebView2 runtime (present on Windows 11 and on up-to-date Windows 10).

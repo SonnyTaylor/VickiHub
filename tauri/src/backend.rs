@@ -323,6 +323,9 @@ pub struct Bootstrap {
 #[derive(Default)]
 pub struct Hub {
     pub saved: Mutex<Saved>,
+    /// Every line of every job, appended to a file as it happens. The window can
+    /// be closed, or the run can be unattended; the log is still there.
+    pub log: Mutex<Option<std::fs::File>>,
     /// What is known about each project's install, by repo.
     pub repos: Mutex<HashMap<String, RepoState>>,
     /// The repo of the job running now, if any.
@@ -351,7 +354,24 @@ impl Hub {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        Hub { saved: Mutex::new(saved), repos: Mutex::new(repos), busy: Mutex::new(None) }
+        Hub { saved: Mutex::new(saved), repos: Mutex::new(repos), busy: Mutex::new(None), log: Mutex::new(None) }
+    }
+
+    /// Opens (once) the session log for this run: `logs\session-<epoch>.log`.
+    pub fn log_file(&self) -> std::sync::MutexGuard<'_, Option<std::fs::File>> {
+        let mut guard = self.log.lock().unwrap();
+        if guard.is_none() {
+            let dir = own_dir().join("logs");
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("session-{}.log", epoch_now())))
+            {
+                *guard = Some(f);
+            }
+        }
+        guard
     }
 
     pub fn persist(&self) {
@@ -1107,6 +1127,25 @@ pub fn startup_dialog() -> Option<String> {
     std::env::var("VICKIHUB_OPEN").ok().filter(|v| !v.trim().is_empty())
 }
 
+/// `VICKIHUB_DO=install:owner/repo` (or `play:`) runs that job on start, with
+/// no hands. `VICKIHUB_EXIT_AFTER=1` closes the window when it finishes, its
+/// exit code saying whether it worked — how an install path can be tested (or a
+/// machine left to build something) without someone clicking.
+#[tauri::command]
+pub fn startup_do() -> Option<String> {
+    std::env::var("VICKIHUB_DO").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+#[tauri::command]
+pub fn exit_after_job() -> bool {
+    std::env::var("VICKIHUB_EXIT_AFTER").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn quit(app: AppHandle, code: i32) {
+    app.exit(code);
+}
+
 #[tauri::command]
 pub fn detect_tools() -> ToolsInfo {
     let t = tools::detect();
@@ -1811,7 +1850,7 @@ fn begin(hub: &Hub, repo: String) -> Result<(), String> {
 fn end(hub: &Hub, app: &AppHandle, repo: &str, stage_text: String, result: Result<(), String>) {
     *hub.busy.lock().unwrap() = None;
     if let Err(e) = &result {
-        let _ = app.emit("log", format!("ERROR: {e}"));
+        emit_line(app, format!("ERROR: {e}"));
     }
     let _ = app.emit(
         "done",
@@ -1835,7 +1874,7 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
     let url = format!("https://github.com/{source}.git");
     let refspec = saved.branches.get(&p.repo).cloned().or_else(|| p.branch.clone()).unwrap_or_else(|| "HEAD".into());
     if let Some(m) = &mirror {
-        let _ = app.emit("log", format!("{0} is gone from GitHub: using the mirror {m}", p.repo));
+        emit_line(app, format!("{0} is gone from GitHub: using the mirror {m}", p.repo));
         stage(app, &format!("Downloading the mirror {m}"));
     }
 
@@ -1869,7 +1908,7 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
         run_cmd(app, &mut c)?;
     }
     if let Some(kept) = backup_saves(saved, &p.repo) {
-        let _ = app.emit("log", format!("saves backed up to {} before the new build", kept.display()));
+        emit_line(app, format!("saves backed up to {} before the new build", kept.display()));
     }
 
     // A project that describes how it builds is built that way. Everything below
@@ -1877,12 +1916,12 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
     // of a cargo workspace), which is not every project.
     if let Some((manifest, from)) = manifest_for(saved, &p.repo) {
         if !manifest.build.steps.is_empty() {
-            let _ = app.emit("log", format!("building by its own recipe ({from})"));
+            emit_line(app, format!("building by its own recipe ({from})"));
             for step in &manifest.build.steps {
                 if let Some(skip) = &step.skip_if {
                     let marker = dir.join(skip.trim_start_matches(std::path::is_separator));
                     if marker.exists() {
-                        let _ = app.emit("log", format!("skipping \"{}\" ({} is there)", step.name, skip));
+                        emit_line(app, format!("skipping \"{}\" ({} is there)", step.name, skip));
                         continue;
                     }
                 }
@@ -1923,7 +1962,7 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
                 if !dest.exists() {
                     let _ = std::fs::create_dir_all(&keep);
                     if std::fs::copy(&current, &dest).is_ok() {
-                        let _ = app.emit("log", format!("kept the build now in place as {}", dest.display()));
+                        emit_line(app, format!("kept the build now in place as {}", dest.display()));
                     }
                     // Four keeps is plenty: older ones go, oldest first.
                     if let Ok(entries) = std::fs::read_dir(&keep) {
@@ -1975,7 +2014,7 @@ fn do_uninstall(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), Strin
         ws.join("cache").join(slug(&p.repo)),
     ] {
         if dir.exists() {
-            let _ = app.emit("log", format!("removing {}", dir.display()));
+            emit_line(app, format!("removing {}", dir.display()));
             std::fs::remove_dir_all(&dir).map_err(|e| format!("could not remove {}: {e}", dir.display()))?;
         }
     }
@@ -2060,7 +2099,7 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         );
     }
     if let Some(kept) = backup_saves(saved, &p.repo) {
-        let _ = app.emit("log", format!("saves backed up to {}", kept.display()));
+        emit_line(app, format!("saves backed up to {}", kept.display()));
     }
     let _ = std::fs::create_dir_all(&data);
     let _ = std::fs::create_dir_all(&cache);
@@ -2168,7 +2207,19 @@ fn start(app: AppHandle, project: Project, kind: Kind) -> Result<(), String> {
 
 // ------------------------------------------------------- talking to the page
 
+/// One line of job output: to the window, and to the session log on disk.
+pub fn emit_line(app: &AppHandle, line: String) {
+    if let Some(hub) = app.try_state::<Hub>() {
+        use std::io::Write;
+        if let Some(f) = hub.log_file().as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+    let _ = app.emit("log", line);
+}
+
 fn stage(app: &AppHandle, text: &str) {
+    emit_line(app, format!("== {text}"));
     let _ = app.emit("stage", text.to_string());
 }
 
