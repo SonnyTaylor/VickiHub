@@ -30,6 +30,7 @@ export function Detail({
   onDeferUpdate,
   busy,
   files,
+  crashed,
   onChooseFolder,
   onFindGame,
 }: {
@@ -40,6 +41,8 @@ export function Detail({
   onDeferUpdate: () => void;
   busy: boolean;
   files: FilesCheck | null;
+  /** The last run ended badly: offer the build that was working before it. */
+  crashed: boolean;
   onChooseFolder: () => void;
   onFindGame: () => void;
 }) {
@@ -145,7 +148,7 @@ export function Detail({
           </div>
         )}
 
-        {state?.installed && <BuildsBlock project={project} state={state} />}
+        {state?.installed && <BuildsBlock project={project} state={state} crashed={crashed} />}
 
         {hasUpdate && (
           <div className="mt-3 flex items-center gap-2 rounded-xl border border-neon-orange/25 bg-neon-orange/[0.07] px-3.5 py-2.5">
@@ -182,7 +185,15 @@ export function Detail({
  * update. These land here at an absurd rate; being one click from the build
  * that worked yesterday is the point.
  */
-function BuildsBlock({ project, state }: { project: Project; state: RepoState }) {
+function BuildsBlock({
+  project,
+  state,
+  crashed,
+}: {
+  project: Project;
+  state: RepoState;
+  crashed: boolean;
+}) {
   const [info, setInfo] = useState<BuildsInfo | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -214,6 +225,47 @@ function BuildsBlock({ project, state }: { project: Project; state: RepoState })
           </span>
         )}
       </div>
+
+      {state.last_played != null && (
+        <p className="mt-1.5 text-[11px] text-muted-foreground">
+          last run:{" "}
+          {state.last_fps != null ? (
+            <span className="font-mono text-foreground/90">{state.last_fps.toFixed(1)} fps</span>
+          ) : (
+            "no frame reports"
+          )}
+          {state.last_ms != null && <span className="font-mono"> · {Math.round(state.last_ms)} ms</span>}
+          {state.last_exit != null && state.last_exit !== 0 && (
+            <span className="text-neon-red"> · exited {state.last_exit}</span>
+          )}
+          {state.sessions > 0 && <span> · {state.sessions} runs</span>}
+          {state.best_fps != null && <span> · best {state.best_fps.toFixed(1)} fps</span>}
+        </p>
+      )}
+
+      {crashed && info && info.kept.length > 0 && (
+        <div className="mt-2 flex items-center gap-2 rounded-lg border border-neon-red/25 bg-neon-red/[0.07] px-2.5 py-2">
+          <span className="text-[11.5px] text-neon-red/90">
+            That run ended badly. The build from before is still here.
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="ml-auto h-7 shrink-0 text-[11px]"
+            disabled={busy === info.kept[0].commit}
+            onClick={async () => {
+              setBusy(info.kept[0].commit);
+              try {
+                setInfo(await api.rollback(project, info.kept[0].commit));
+              } finally {
+                setBusy(null);
+              }
+            }}
+          >
+            <RotateCcw className="h-3 w-3" /> Use the previous build
+          </Button>
+        </div>
+      )}
 
       {info && info.kept.length > 0 && (
         <div className="mt-2 space-y-1">

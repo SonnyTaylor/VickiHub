@@ -58,6 +58,7 @@ fn main() {
             delete_backup,
             adopt_saves,
             open_saves,
+            save_log,
             probe,
             check_files,
             pick_folder,

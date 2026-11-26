@@ -45,6 +45,21 @@ export type RepoState = {
   /** `built` by VickiHub, `release` from an extracted ZIP, `local` an exe path. */
   kind: "built" | "release" | "local" | "";
   exe: string | null;
+  /** What this build actually did here, from its own frame reports. */
+  last_fps: number | null;
+  last_ms: number | null;
+  sessions: number;
+  last_exit: number | null;
+  last_played: number | null;
+  best_fps: number | null;
+};
+
+export type PlayedEvent = {
+  repo: string;
+  fps: number | null;
+  ms: number | null;
+  exit: number;
+  samples: number;
 };
 
 export type Dump = { name: string; dir: string };
@@ -124,6 +139,7 @@ export const api = {
   deleteBackup: (path: string) => invoke<SavesInfo>("delete_backup", { path }),
   adoptSaves: (from: string) => invoke<SavesInfo>("adopt_saves", { from }),
   openSaves: () => invoke<void>("open_saves"),
+  saveLog: (lines: string[]) => invoke<string | null>("save_log", { lines }),
   install: (project: Project) => invoke<void>("install", { project }),
   play: (project: Project) => invoke<void>("play", { project }),
   uninstall: (project: Project) => invoke<void>("uninstall", { project }),

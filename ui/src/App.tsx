@@ -22,6 +22,7 @@ import {
   type Saved,
   type ToolsInfo,
   type ModEntry,
+  type PlayedEvent,
 } from "@/lib/api";
 
 export default function App() {
@@ -42,6 +43,8 @@ export default function App() {
   const [filesOpen, setFilesOpen] = useState(false);
   const [images, setImages] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
+  /** The repo whose last run ended badly, for the rollback offer. */
+  const [crashed, setCrashed] = useState<string | null>(null);
   const [savesOpen, setSavesOpen] = useState(false);
   const [modsOpen, setModsOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -152,6 +155,35 @@ export default function App() {
     const subs = [
       listen<string>("stage", (e) => setStage(e.payload)),
       listen<string>("log", (e) => pushLog(e.payload)),
+      listen<PlayedEvent>("played", (e) => {
+        const p = e.payload;
+        setStates((s) => {
+          const prev = s[p.repo];
+          if (!prev) return s;
+          return {
+            ...s,
+            [p.repo]: {
+              ...prev,
+              last_fps: p.fps ?? prev.last_fps,
+              last_ms: p.ms ?? prev.last_ms,
+              last_exit: p.exit,
+              last_played: Math.floor(Date.now() / 1000),
+              sessions: prev.sessions + 1,
+              best_fps: p.fps != null ? Math.max(p.fps, prev.best_fps ?? 0) : prev.best_fps,
+            },
+          };
+        });
+        const name = all.find((x) => x.repo === p.repo)?.name ?? p.repo;
+        pushLog(
+          p.fps != null
+            ? `== ${name}: ${p.fps.toFixed(1)} fps average over ${p.samples} frame reports`
+            : `== ${name}: run finished with no frame reports`,
+        );
+        if (p.exit !== 0) {
+          setCrashed(p.repo);
+          pushLog(`== ${name} exited with code ${p.exit}`);
+        }
+      }),
       listen<DoneEvent>("done", (e) => {
         setBusy(false);
         setStage(e.payload.stage);
@@ -172,6 +204,7 @@ export default function App() {
     if (!which) return;
     setBusy(true);
     setLogOpen(true);
+    if (kind === "play") setCrashed(null);
     setStage(kind === "play" ? "Playing" : "Starting");
     try {
       await api[kind](which);
@@ -352,6 +385,7 @@ export default function App() {
                 state={state}
                 busy={busy}
                 files={files}
+                crashed={crashed === project?.repo}
                 onChooseFolder={chooseFolder}
                 onFindGame={findGame}
                 onOpenFolder={() => project && api.openProjectFolder(project)}
@@ -391,6 +425,10 @@ export default function App() {
               busy={busy}
               lines={logs}
               onClear={() => setLogs([])}
+              onSave={async () => {
+                const saved = await api.saveLog(logs.map((l) => l.text));
+                if (saved) pushLog(`== log written to ${saved}`);
+              }}
             />
           </main>
         </div>

@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleDot, Download, HardDrive, Zap } from "lucide-react";
+import { CheckCircle2, CircleDot, Download, HardDrive, Play, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { Project, RepoState } from "@/lib/api";
@@ -75,6 +75,15 @@ export function ProjectRow({
           {state?.installed && (
             <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-neon-teal/80">
               <CircleDot className="h-2.5 w-2.5" /> ready
+            </span>
+          )}
+          {state?.last_fps != null && (
+            <span
+              className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground"
+              title={`measured on this PC over ${state.sessions} run${state.sessions === 1 ? "" : "s"}${state.best_fps != null ? ` · best ${state.best_fps.toFixed(1)} fps` : ""}`}
+            >
+              <Play className="h-2.5 w-2.5" />
+              {state.last_fps.toFixed(1)}
             </span>
           )}
         </div>

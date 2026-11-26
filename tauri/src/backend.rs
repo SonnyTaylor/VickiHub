@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Proc, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::tools;
@@ -166,6 +166,23 @@ pub struct RepoState {
     pub kind: String,
     #[serde(default)]
     pub exe: Option<String>,
+    /// What this build actually did on this PC, read from its own frame reports:
+    /// the number a project advertises and the number you get are rarely the
+    /// same, and the difference is the whole reason to try another build.
+    #[serde(default)]
+    pub last_fps: Option<f64>,
+    #[serde(default)]
+    pub last_ms: Option<f64>,
+    /// Runs recorded, and the last exit code (0 = the game ended by itself).
+    #[serde(default)]
+    pub sessions: u32,
+    #[serde(default)]
+    pub last_exit: Option<i32>,
+    #[serde(default)]
+    pub last_played: Option<u64>,
+    /// The best average seen, so a build that used to be good is not forgotten.
+    #[serde(default)]
+    pub best_fps: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -247,10 +264,40 @@ impl Hub {
     /// Remembers what a probe found, so the next start shows it before asking
     /// GitHub anything. Kept apart from the settings: the page sends those back
     /// whole, and would overwrite this with what it happened to be showing.
-    pub fn remember(&self, repo: &str, state: RepoState) {
+    pub fn remember(&self, repo: &str, mut state: RepoState) {
         {
             let mut m = self.repos.lock().unwrap();
+            // A probe knows what is on disk, not what the last run measured:
+            // keep the measurements rather than wiping them on every refresh.
+            if let Some(prev) = m.get(repo) {
+                if state.last_played.is_none() {
+                    state.last_fps = prev.last_fps;
+                    state.last_ms = prev.last_ms;
+                    state.sessions = prev.sessions;
+                    state.last_exit = prev.last_exit;
+                    state.last_played = prev.last_played;
+                    state.best_fps = prev.best_fps;
+                }
+            }
             m.insert(repo.to_string(), state);
+        }
+        self.persist_states();
+    }
+
+    /// Records what a run measured, and how it ended.
+    pub fn note_session(&self, repo: &str, fps: Option<f64>, ms: Option<f64>, exit: i32) {
+        {
+            let mut m = self.repos.lock().unwrap();
+            let e = m.entry(repo.to_string()).or_default();
+            e.installed = true;
+            e.sessions += 1;
+            e.last_exit = Some(exit);
+            e.last_played = Some(epoch_now());
+            if let (Some(f), Some(msec)) = (fps, ms) {
+                e.last_fps = Some(f);
+                e.last_ms = Some(msec);
+                e.best_fps = Some(e.best_fps.map(|b| b.max(f)).unwrap_or(f));
+            }
         }
         self.persist_states();
     }
@@ -382,6 +429,7 @@ fn repo_state(saved: &Saved, p: &Project) -> RepoState {
             remote: None,
             kind: "local".into(),
             exe: Some(exe.clone()),
+            ..RepoState::default()
         };
     }
     RepoState {
@@ -390,6 +438,7 @@ fn repo_state(saved: &Saved, p: &Project) -> RepoState {
         remote: remote_head(p),
         kind: found.as_ref().map(|f| f.kind.clone()).unwrap_or_default(),
         exe: found.map(|f| f.path.display().to_string()),
+        ..RepoState::default()
     }
 }
 
@@ -1086,6 +1135,7 @@ pub fn rollback(hub: tauri::State<'_, Hub>, project: Project, commit: String) ->
         remote: None,
         kind: "built".into(),
         exe: Some(to.display().to_string()),
+        ..RepoState::default()
     });
     Ok(builds(hub, project))
 }
@@ -1349,6 +1399,30 @@ fn dir_stats(dir: &Path) -> (u64, usize, u64) {
     (size, files, newest)
 }
 
+/// Copies `data\<build>` into the shared profile when the profile is still
+/// empty and that folder has something in it. Only then: once the player has
+/// played under the profile, its contents win.
+fn adopt_stray_saves(saved: &Saved, repo: &str) -> Option<PathBuf> {
+    let dest = data_dir(saved, repo);
+    if dest.ends_with(profile_name(saved)) == false && std::env::var_os("VICKIHUB_DEBUG").is_some() {
+        return None;
+    }
+    let (_, have, _) = dir_stats(&dest);
+    if have > 0 {
+        return None;
+    }
+    let stray = workspace_of(saved).join("data").join(slug(repo));
+    if !stray.is_dir() || stray == dest {
+        return None;
+    }
+    let (_, count, _) = dir_stats(&stray);
+    if count == 0 {
+        return None;
+    }
+    copy_saves(&stray, &dest).ok()?;
+    Some(stray)
+}
+
 fn epoch_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1526,6 +1600,26 @@ pub fn adopt_saves(hub: tauri::State<'_, Hub>, from: String) -> Result<SavesInfo
     Ok(saves_info(&saved))
 }
 
+/// Writes the session log to a file the player picks: these builds fail in
+/// ways only their own output explains.
+#[tauri::command]
+pub async fn save_log(lines: Vec<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = rfd::FileDialog::new()
+            .set_title("Save the log")
+            .set_file_name("vickihub-log.txt")
+            .add_filter("Text", &["txt", "log"])
+            .save_file()?;
+        std::fs::write(&path, lines.join("
+
+")).ok()?;
+        Some(path.display().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[tauri::command]
 pub fn open_saves(hub: tauri::State<'_, Hub>) {
     let saved = hub.saved.lock().unwrap().clone();
@@ -1693,6 +1787,15 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
     }
     let data = data_dir(saved, &p.repo);
     let cache = ws.join("cache").join(slug(&p.repo));
+    // A build that played before save profiles existed keeps its progress in
+    // `data\<build>`; take it in on the first launch rather than making the
+    // player press Adopt to carry on where they were.
+    if let Some(from) = adopt_stray_saves(saved, &p.repo) {
+        let _ = app.emit(
+            "log",
+            format!("took the saves from {} into {}", from.display(), data.display()),
+        );
+    }
     if let Some(kept) = backup_saves(saved, &p.repo) {
         let _ = app.emit("log", format!("saves backed up to {}", kept.display()));
     }
@@ -1716,11 +1819,50 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         }
     }
     let fullscreen = saved.fullscreen;
-    run_cmd_with(app, &mut c, |pid| {
-        if fullscreen {
-            crate::fullscreen::keep_borderless(pid);
+    let session = Arc::new(Mutex::new(Session::default()));
+    let code = run_cmd_code(
+        app,
+        &mut c,
+        |pid| {
+            if fullscreen {
+                crate::fullscreen::keep_borderless(pid);
+            }
+        },
+        Some(session.clone()),
+    )?;
+
+    let (fps, ms) = session.lock().unwrap().summary().unzip_or_default();
+    {
+        let hub = app.state::<Hub>();
+        hub.note_session(&p.repo, fps, ms, code);
+    }
+    let _ = app.emit(
+        "played",
+        serde_json::json!({
+            "repo": p.repo,
+            "fps": fps,
+            "ms": ms,
+            "exit": code,
+            "samples": session.lock().unwrap().samples.len(),
+        }),
+    );
+    if code != 0 {
+        return Err(format!("the game exited with code {code}"));
+    }
+    Ok(())
+}
+
+/// `Option<(f64, f64)>` → `(Option<f64>, Option<f64>)`, without the noise.
+trait UnzipOr<T> {
+    fn unzip_or_default(self) -> (Option<T>, Option<T>);
+}
+impl UnzipOr<f64> for Option<(f64, f64)> {
+    fn unzip_or_default(self) -> (Option<f64>, Option<f64>) {
+        match self {
+            Some((a, b)) => (Some(a), Some(b)),
+            None => (None, None),
         }
-    })
+    }
 }
 
 fn start(app: AppHandle, project: Project, kind: Kind) -> Result<(), String> {
@@ -1759,6 +1901,7 @@ fn start(app: AppHandle, project: Project, kind: Kind) -> Result<(), String> {
                 remote: None,
                 kind: if kind == Kind::Uninstall { String::new() } else { "built".into() },
                 exe: resolve_exe(&saved, &project).map(|f| f.path.display().to_string()),
+                ..RepoState::default()
             };
             hub.remember(&project.repo, st);
         }
@@ -1771,6 +1914,48 @@ fn start(app: AppHandle, project: Project, kind: Kind) -> Result<(), String> {
 
 fn stage(app: &AppHandle, text: &str) {
     let _ = app.emit("stage", text.to_string());
+}
+
+/// The frame reports a build prints while it runs: "1.3 fps, 786.4 ms/frame".
+/// Averaged over a session, this is the honest answer to "which build should I
+/// use", which no project's advertised number can be.
+#[derive(Default, Clone)]
+pub struct Session {
+    pub samples: Vec<(f64, f64)>,
+}
+
+impl Session {
+    fn watch(&mut self, line: &str) {
+        if let Some((fps, ms)) = parse_frame_report(line) {
+            self.samples.push((fps, ms));
+        }
+    }
+
+    /// The average over the session, and the worst and best frames.
+    pub fn summary(&self) -> Option<(f64, f64)> {
+        if self.samples.is_empty() {
+            return None;
+        }
+        let n = self.samples.len() as f64;
+        let fps = self.samples.iter().map(|s| s.0).sum::<f64>() / n;
+        let ms = self.samples.iter().map(|s| s.1).sum::<f64>() / n;
+        Some((fps, ms))
+    }
+}
+
+/// `… 1.3 fps, 786.4 ms/frame …` → (1.3, 786.4)
+pub fn parse_frame_report(line: &str) -> Option<(f64, f64)> {
+    let at = line.find(" fps, ")?;
+    let before = &line[..at];
+    let start = before
+        .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let fps: f64 = before[start..].trim().parse().ok()?;
+    let rest = &line[at + " fps, ".len()..];
+    let end = rest.find(" ms/frame")?;
+    let ms: f64 = rest[..end].trim().parse().ok()?;
+    (fps >= 0.0 && ms >= 0.0).then_some((fps, ms))
 }
 
 /// tracing writes ANSI colour codes; a log panel is not a terminal.
@@ -1802,6 +1987,18 @@ fn run_cmd(app: &AppHandle, c: &mut Proc) -> Result<(), String> {
 }
 
 fn run_cmd_with(app: &AppHandle, c: &mut Proc, spawned: impl FnOnce(u32)) -> Result<(), String> {
+    let code = run_cmd_code(app, c, spawned, None)?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("{:?} ended with exit code {code}", c.get_program()))
+    }
+}
+
+/// [`run_cmd_with`], giving the exit code back instead of turning a non-zero
+/// one into an error (a game that crashed is a result, not a failure), and
+/// feeding every line to `session` when one is given.
+fn run_cmd_code(app: &AppHandle, c: &mut Proc, spawned: impl FnOnce(u32), session: Option<Arc<Mutex<Session>>>) -> Result<i32, String> {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::hide_window(c);
     let mut child = c.spawn().map_err(|e| format!("could not start {:?}: {e}", c.get_program()))?;
@@ -1809,9 +2006,14 @@ fn run_cmd_with(app: &AppHandle, c: &mut Proc, spawned: impl FnOnce(u32)) -> Res
     let (out, err) = (child.stdout.take(), child.stderr.take());
     let pipe = |r: Box<dyn std::io::Read + Send>| {
         let app = app.clone();
+        let session = session.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(r).lines().map_while(Result::ok) {
-                let _ = app.emit("log", strip_ansi(&line));
+                let clean = strip_ansi(&line);
+                if let Some(s) = &session {
+                    s.lock().unwrap().watch(&clean);
+                }
+                let _ = app.emit("log", clean);
             }
         })
     };
@@ -1821,9 +2023,42 @@ fn run_cmd_with(app: &AppHandle, c: &mut Proc, spawned: impl FnOnce(u32)) -> Res
     for t in [a, b].into_iter().flatten() {
         let _ = t.join();
     }
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{:?} ended with {status}", c.get_program()))
+    Ok(status.code().unwrap_or(-1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_frame_report, Session};
+
+    #[test]
+    fn reads_a_frame_report_out_of_a_log_line() {
+        let line = "2026-11-26T08:22:16.319094Z  INFO victory_gpu::host: 1.3 fps, 786.4 ms/frame (636.0 preparing: copies 295.1 ms 101.4 MB, textures 9.6 ms 61.8 MB; 86.6 on the GPU)";
+        assert_eq!(parse_frame_report(line), Some((1.3, 786.4)));
+    }
+
+    #[test]
+    fn reads_a_whole_number_report() {
+        assert_eq!(
+            parse_frame_report("INFO title: 30 fps, 33.3 ms/frame"),
+            Some((30.0, 33.3))
+        );
+    }
+
+    #[test]
+    fn ignores_lines_that_are_not_reports() {
+        assert_eq!(parse_frame_report("INFO victory_gpu::pipeline: shader translated stage=0"), None);
+        assert_eq!(parse_frame_report(""), None);
+        assert_eq!(parse_frame_report("1.3 fps but no frame time"), None);
+    }
+
+    #[test]
+    fn a_session_averages_what_it_saw() {
+        let mut s = Session::default();
+        s.watch("x 10.0 fps, 100.0 ms/frame y");
+        s.watch("x 20.0 fps, 50.0 ms/frame y");
+        let (fps, ms) = s.summary().unwrap();
+        assert!((fps - 15.0).abs() < 1e-9);
+        assert!((ms - 75.0).abs() < 1e-9);
+        assert!(Session::default().summary().is_none());
     }
 }

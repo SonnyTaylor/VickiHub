@@ -73,6 +73,21 @@ swapping and updating rather than around one install:
   while nothing is running — and the previous build stays kept.
 - **Branches per project.** Track a fork's `dev` branch instead of its default.
 
+### Which build is actually faster
+
+Every build prints its own frame reports (`1.3 fps, 786.4 ms/frame`). The
+launcher reads them while the game runs and records the session average, the
+best average ever seen and how the run ended — so the card shows **your**
+number next to the advertised one, and "25 fps" on a project page stops being
+the only thing there is to go on.
+
+### When a build falls over
+
+A non-zero exit code is treated as a result, not a console error: the run is
+recorded, the log opens, and the detail pane offers the build that was working
+before it, because that is the one you want at 11pm. The log has a **Save**
+button, which is the first thing anyone will ask you for.
+
 ## Saves
 
 Saves are the only thing here that cannot be re-downloaded, and every launcher
@@ -82,7 +97,9 @@ mean starting over. VickiHub gives every build **one shared save profile**
 
 - **A snapshot before every launch and every update** (`workspace\saves-backups`,
   twelve kept, kilobytes each — the game's telemetry scratch is excluded).
-- **Adopt** for saves left in an old per-build folder, so nothing is stranded.
+- **Adopt** for saves left in an old per-build folder, so nothing is stranded —
+  and that happens by itself on the first launch of a build that played before
+  profiles existed, because nobody should have to know this happened.
 - **Restore** any snapshot, and the profile being replaced is snapshotted first,
   so even a mistaken restore is reversible.
 - **Isolate** a single build (`Settings`, or the Saves window) when trying a fork

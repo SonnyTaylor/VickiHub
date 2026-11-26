@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Loader2, Trash } from "lucide-react";
+import { Loader2, Save, Trash } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -11,12 +11,14 @@ export function LogPanel({
   busy,
   lines,
   onClear,
+  onSave,
 }: {
   open: boolean;
   stage: string;
   busy: boolean;
   lines: LogLine[];
   onClear: () => void;
+  onSave: () => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -36,7 +38,10 @@ export function LogPanel({
         <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
           {stage || "Log"}
         </span>
-        <Button variant="ghost" size="sm" className="ml-auto h-7 px-2 text-[11px]" onClick={onClear}>
+        <Button variant="ghost" size="sm" className="ml-auto h-7 px-2 text-[11px]" onClick={onSave}>
+          <Save className="h-3.5 w-3.5" /> Save
+        </Button>
+        <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={onClear}>
           <Trash className="h-3.5 w-3.5" /> Clear
         </Button>
       </div>
