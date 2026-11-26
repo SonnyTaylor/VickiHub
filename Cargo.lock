@@ -1449,7 +1449,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mandyhub"
+name = "vickihub"
 version = "0.1.0"
 dependencies = [
  "eframe",
