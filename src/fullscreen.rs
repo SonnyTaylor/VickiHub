@@ -34,22 +34,42 @@ pub fn keep_borderless(pid: u32) {
 
                     if !same_rect(hwnd, target) || !is_borderless(hwnd) {
                         make_borderless(hwnd, target);
+                        if !done_once {
+                            unsafe { SetForegroundWindow(hwnd) };
+                        }
                         done_once = true;
                     }
 
-                    // The bars, when the monitor is wider than the picture.
-                    let needs_bars = have_monitor && (target.left > full.left || target.right < full.right || target.top > full.top || target.bottom < full.bottom);
+                    // Topmost while the game has the focus: a window that does not
+                    // cover the whole monitor can never make the shell hide the
+                    // taskbar, so being above it is the only way the picture is not
+                    // sitting under the clock. Dropped again the moment the game
+                    // loses the foreground, or Alt-Tab would land on a window that
+                    // is still holding the whole screen.
+                    let focused = foreground_pid() == Some(pid);
+                    let after = if focused { HWND_TOPMOST } else { HWND_NOTOPMOST };
+
+                    let needs_bars = have_monitor
+                        && (target.left > full.left
+                            || target.right < full.right
+                            || target.top > full.top
+                            || target.bottom < full.bottom);
+
+                    unsafe {
+                        SetWindowPos(hwnd, after, target.left, target.top, target.right - target.left, target.bottom - target.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    }
+
                     if needs_bars {
                         let h = *bars.get_or_insert_with(|| unsafe { create_backdrop(full) });
                         if !h.is_null() {
                             unsafe {
-                                // The game goes to the top of the z-order, and the
-                                // backdrop right underneath it — not at the very
-                                // bottom, where every other window would cover the
-                                // bars and leave desktop showing in their place.
-                                SetWindowPos(hwnd, HWND_TOP, target.left, target.top, target.right - target.left, target.bottom - target.top, SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-                                SetWindowPos(h, hwnd, full.left, full.top, full.right - full.left, full.bottom - full.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                                SetForegroundWindow(hwnd);
+                                if focused {
+                                    // Right underneath the game: above the taskbar and
+                                    // every other window, below the picture.
+                                    SetWindowPos(h, hwnd, full.left, full.top, full.right - full.left, full.bottom - full.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                                } else {
+                                    ShowWindow(h, SW_HIDE);
+                                }
                             }
                         }
                     } else if let Some(h) = bars.take() {
@@ -66,7 +86,7 @@ pub fn keep_borderless(pid: u32) {
                     }
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(if done_once { 1500 } else { 300 }));
+            std::thread::sleep(std::time::Duration::from_millis(if done_once { 700 } else { 300 }));
         }
         if let Some(h) = bars.take() {
             unsafe { DestroyWindow(h) };
@@ -130,6 +150,20 @@ fn same_rect(hwnd: HWND, want: RECT) -> bool {
         return false;
     }
     (r.left - want.left).abs() <= 2 && (r.top - want.top).abs() <= 2 && (r.right - want.right).abs() <= 2 && (r.bottom - want.bottom).abs() <= 2
+}
+
+/// The process that owns the focused window, if any.
+#[cfg(windows)]
+fn foreground_pid() -> Option<u32> {
+    // SAFETY: no arguments; the handle is only compared.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: a live foreground window and an out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (pid != 0).then_some(pid)
 }
 
 /// The biggest visible top-level window of process `pid`.
