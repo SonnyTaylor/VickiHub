@@ -20,8 +20,15 @@ pub fn keep_borderless(pid: u32) {
         let mut done_once = false;
         let mut bars: Option<HWND> = None;
         let aspect = target_aspect();
+        // What was last applied, so the window is only touched when something
+        // actually changed: re-issuing SetWindowPos every 700ms fights the game.
+        let mut applied: Option<(bool, i32, i32, i32, i32, bool)> = None;
 
-        while started.elapsed() < std::time::Duration::from_secs(if done_once { 60 } else { 600 }) {
+        // For as long as the game's window exists — a session, not a minute.
+        // Stopping early would leave the game topmost and every dialog of the
+        // launcher hidden behind it, which is exactly what happened when this
+        // loop gave up after 60 seconds.
+        while started.elapsed() < std::time::Duration::from_secs(12 * 60 * 60) {
             pump_messages();
             match find_window(pid) {
                 Some(hwnd) => {
@@ -40,40 +47,46 @@ pub fn keep_borderless(pid: u32) {
                         done_once = true;
                     }
 
-                    // Topmost while the game has the focus: a window that does not
-                    // cover the whole monitor can never make the shell hide the
+                    // Topmost only while the game owns the foreground: a window
+                    // narrower than the monitor can never make the shell hide the
                     // taskbar, so being above it is the only way the picture is not
-                    // sitting under the clock. Dropped again the moment the game
-                    // loses the foreground, or Alt-Tab would land on a window that
-                    // is still holding the whole screen.
+                    // sitting under the clock. Dropped the moment anything else is
+                    // focused, so Alt-Tab works and the launcher's own dialogs can
+                    // be seen over the game.
                     let focused = foreground_pid() == Some(pid);
-                    let after = if focused { HWND_TOPMOST } else { HWND_NOTOPMOST };
-
                     let needs_bars = have_monitor
                         && (target.left > full.left
                             || target.right < full.right
                             || target.top > full.top
                             || target.bottom < full.bottom);
 
-                    unsafe {
-                        SetWindowPos(hwnd, after, target.left, target.top, target.right - target.left, target.bottom - target.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    }
-
-                    if needs_bars {
-                        let h = *bars.get_or_insert_with(|| unsafe { create_backdrop(full) });
-                        if !h.is_null() {
-                            unsafe {
-                                if focused {
-                                    // Right underneath the game: above the taskbar and
-                                    // every other window, below the picture.
-                                    SetWindowPos(h, hwnd, full.left, full.top, full.right - full.left, full.bottom - full.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                                } else {
-                                    ShowWindow(h, SW_HIDE);
+                    let state_now = (focused, target.left, target.top, target.right, target.bottom, needs_bars);
+                    if applied != Some(state_now) {
+                        applied = Some(state_now);
+                        let after = if focused { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                        unsafe {
+                            SetWindowPos(hwnd, after, target.left, target.top, target.right - target.left, target.bottom - target.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                        }
+                        if needs_bars {
+                            let h = *bars.get_or_insert_with(|| unsafe { create_backdrop(full) });
+                            if !h.is_null() {
+                                unsafe {
+                                    if focused {
+                                        // Right underneath the game: above the
+                                        // taskbar, below the picture.
+                                        SetWindowPos(h, hwnd, full.left, full.top, full.right - full.left, full.bottom - full.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                                    } else {
+                                        ShowWindow(h, SW_HIDE);
+                                    }
                                 }
                             }
                         }
-                    } else if let Some(h) = bars.take() {
-                        unsafe { DestroyWindow(h) };
+                    } else if let Some(h) = bars {
+                        // Bars no longer needed on this monitor.
+                        if !needs_bars {
+                            unsafe { DestroyWindow(h) };
+                            bars = None;
+                        }
                     }
                 }
                 None => {

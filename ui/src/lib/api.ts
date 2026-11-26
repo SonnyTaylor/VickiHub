@@ -52,12 +52,14 @@ export type RepoState = {
   last_exit: number | null;
   last_played: number | null;
   best_fps: number | null;
+  worst_fps: number | null;
 };
 
 export type PlayedEvent = {
   repo: string;
   fps: number | null;
   ms: number | null;
+  worst: number | null;
   exit: number;
   samples: number;
 };
@@ -117,6 +119,7 @@ export const api = {
   findGame: () => invoke<string>("find_game"),
   saveSettings: (saved: Saved) => invoke<Saved>("save_settings", { saved }),
   detectTools: () => invoke<ToolsInfo>("detect_tools"),
+  startupDialog: () => invoke<string | null>("startup_dialog"),
   backgrounds: () => invoke<string[]>("backgrounds"),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   openProjectFolder: (project: Project) => invoke<void>("open_project_folder", { project }),

@@ -230,9 +230,15 @@ function BuildsBlock({
         <p className="mt-1.5 text-[11px] text-muted-foreground">
           last run:{" "}
           {state.last_fps != null ? (
-            <span className="font-mono text-foreground/90">{state.last_fps.toFixed(1)} fps</span>
+            <>
+              <span className="font-mono text-foreground/90">{state.last_fps.toFixed(1)} fps</span>
+              <span className="text-muted-foreground/70"> median</span>
+            </>
           ) : (
             "no frame reports"
+          )}
+          {state.worst_fps != null && (
+            <span className="font-mono text-neon-orange/90"> · {state.worst_fps.toFixed(1)} worst</span>
           )}
           {state.last_ms != null && <span className="font-mono"> · {Math.round(state.last_ms)} ms</span>}
           {state.last_exit != null && state.last_exit !== 0 && (

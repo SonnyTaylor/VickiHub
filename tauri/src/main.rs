@@ -65,6 +65,7 @@ fn main() {
             find_game,
             save_settings,
             detect_tools,
+            startup_dialog,
             backgrounds,
             open_path,
             install,

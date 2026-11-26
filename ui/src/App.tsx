@@ -93,6 +93,11 @@ export default function App() {
       }
       setImages(await api.backgrounds().catch(() => []));
       await refresh();
+      const ask = await api.startupDialog().catch(() => null);
+      if (ask === "saves") setSavesOpen(true);
+      if (ask === "mods") setModsOpen(true);
+      if (ask === "settings") setSettingsOpen(true);
+      if (ask === "files") setFilesOpen(true);
     })();
   }, [refresh]);
 
@@ -166,6 +171,7 @@ export default function App() {
               ...prev,
               last_fps: p.fps ?? prev.last_fps,
               last_ms: p.ms ?? prev.last_ms,
+              worst_fps: p.worst ?? prev.worst_fps,
               last_exit: p.exit,
               last_played: Math.floor(Date.now() / 1000),
               sessions: prev.sessions + 1,
@@ -176,7 +182,7 @@ export default function App() {
         const name = all.find((x) => x.repo === p.repo)?.name ?? p.repo;
         pushLog(
           p.fps != null
-            ? `== ${name}: ${p.fps.toFixed(1)} fps average over ${p.samples} frame reports`
+            ? `== ${name}: ${p.fps.toFixed(1)} fps median${p.worst != null ? `, ${p.worst.toFixed(1)} worst` : ""} over ${p.samples} frame reports`
             : `== ${name}: run finished with no frame reports`,
         );
         if (p.exit !== 0) {

@@ -183,6 +183,10 @@ pub struct RepoState {
     /// The best average seen, so a build that used to be good is not forgotten.
     #[serde(default)]
     pub best_fps: Option<f64>,
+    /// The worst frame report of the last run: a mean is flattered by menus and
+    /// loading screens, and the worst frame is what a player remembers.
+    #[serde(default)]
+    pub worst_fps: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -277,6 +281,7 @@ impl Hub {
                     state.last_exit = prev.last_exit;
                     state.last_played = prev.last_played;
                     state.best_fps = prev.best_fps;
+                    state.worst_fps = prev.worst_fps;
                 }
             }
             m.insert(repo.to_string(), state);
@@ -285,7 +290,7 @@ impl Hub {
     }
 
     /// Records what a run measured, and how it ended.
-    pub fn note_session(&self, repo: &str, fps: Option<f64>, ms: Option<f64>, exit: i32) {
+    pub fn note_session(&self, repo: &str, fps: Option<f64>, ms: Option<f64>, worst: Option<f64>, exit: i32) {
         {
             let mut m = self.repos.lock().unwrap();
             let e = m.entry(repo.to_string()).or_default();
@@ -297,6 +302,9 @@ impl Hub {
                 e.last_fps = Some(f);
                 e.last_ms = Some(msec);
                 e.best_fps = Some(e.best_fps.map(|b| b.max(f)).unwrap_or(f));
+            }
+            if let Some(w) = worst {
+                e.worst_fps = Some(w);
             }
         }
         self.persist_states();
@@ -943,6 +951,13 @@ pub fn save_settings(hub: tauri::State<'_, Hub>, saved: Saved) -> Saved {
     }
     hub.persist();
     hub.saved.lock().unwrap().clone()
+}
+
+/// `VICKIHUB_OPEN=saves|mods|settings|files` opens that window on start.
+/// A way to look at a dialog without a human clicking it (screenshots, tests).
+#[tauri::command]
+pub fn startup_dialog() -> Option<String> {
+    std::env::var("VICKIHUB_OPEN").ok().filter(|v| !v.trim().is_empty())
 }
 
 #[tauri::command]
@@ -1831,10 +1846,14 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         Some(session.clone()),
     )?;
 
-    let (fps, ms) = session.lock().unwrap().summary().unzip_or_default();
+    let summary = session.lock().unwrap().summary();
+    let (fps, ms, worst) = match summary {
+        Some((f, m, w)) => (Some(f), Some(m), Some(w)),
+        None => (None, None, None),
+    };
     {
         let hub = app.state::<Hub>();
-        hub.note_session(&p.repo, fps, ms, code);
+        hub.note_session(&p.repo, fps, ms, worst, code);
     }
     let _ = app.emit(
         "played",
@@ -1842,6 +1861,7 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
             "repo": p.repo,
             "fps": fps,
             "ms": ms,
+            "worst": worst,
             "exit": code,
             "samples": session.lock().unwrap().samples.len(),
         }),
@@ -1852,18 +1872,6 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
     Ok(())
 }
 
-/// `Option<(f64, f64)>` → `(Option<f64>, Option<f64>)`, without the noise.
-trait UnzipOr<T> {
-    fn unzip_or_default(self) -> (Option<T>, Option<T>);
-}
-impl UnzipOr<f64> for Option<(f64, f64)> {
-    fn unzip_or_default(self) -> (Option<f64>, Option<f64>) {
-        match self {
-            Some((a, b)) => (Some(a), Some(b)),
-            None => (None, None),
-        }
-    }
-}
 
 fn start(app: AppHandle, project: Project, kind: Kind) -> Result<(), String> {
     {
@@ -1931,15 +1939,24 @@ impl Session {
         }
     }
 
-    /// The average over the session, and the worst and best frames.
-    pub fn summary(&self) -> Option<(f64, f64)> {
+    /// The median report of the session and its worst, in that order.
+    ///
+    /// The median rather than the mean: a session spends its first minutes in
+    /// menus at the frame cap, and averaging that in would make every build look
+    /// fine. The worst is reported because it is what a player actually feels.
+    pub fn summary(&self) -> Option<(f64, f64, f64)> {
         if self.samples.is_empty() {
             return None;
         }
-        let n = self.samples.len() as f64;
-        let fps = self.samples.iter().map(|s| s.0).sum::<f64>() / n;
-        let ms = self.samples.iter().map(|s| s.1).sum::<f64>() / n;
-        Some((fps, ms))
+        let mut fps: Vec<f64> = self.samples.iter().map(|s| s.0).collect();
+        fps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let n = fps.len();
+        // An even count takes the mean of the two middles; the frame time is
+        // then the reciprocal, so the two numbers always describe one frame.
+        let median = if n % 2 == 1 { fps[n / 2] } else { (fps[n / 2 - 1] + fps[n / 2]) / 2.0 };
+        let worst = fps[0];
+        let ms = if median > 0.0 { 1000.0 / median } else { 0.0 };
+        Some((median, ms, worst))
     }
 }
 
@@ -2056,9 +2073,10 @@ mod tests {
         let mut s = Session::default();
         s.watch("x 10.0 fps, 100.0 ms/frame y");
         s.watch("x 20.0 fps, 50.0 ms/frame y");
-        let (fps, ms) = s.summary().unwrap();
-        assert!((fps - 15.0).abs() < 1e-9);
-        assert!((ms - 75.0).abs() < 1e-9);
+        let (fps, ms, worst) = s.summary().unwrap();
+        assert!((fps - 15.0).abs() < 1e-9, "median of 10 and 20 is 15, got {fps}");
+        assert!((ms - 1000.0 / 15.0).abs() < 1e-9, "the frame time must belong to the median fps, got {ms}");
+        assert!((worst - 10.0).abs() < 1e-9);
         assert!(Session::default().summary().is_none());
     }
 }
