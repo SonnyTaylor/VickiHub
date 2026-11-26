@@ -1,1 +1,9 @@
+# Rust
 target/
+
+# The Tauri shell and its React UI
+tauri/target/
+tauri/gen/
+ui/node_modules/
+ui/dist/
+ui/.vite/

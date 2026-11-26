@@ -1,0 +1,58 @@
+VickiHub — attribution notice
+=============================
+
+VickiHub is a fork of Mandyhub. Mandyhub is the original work; this fork would
+not exist without it, and it says so everywhere a player can see it.
+
+    Mandyhub        Copyright (C) 2026 Zettrox (github.com/Z-rox)
+    Upstream commit 1600cc2844c2d10b8f99d96fd1bf0d367a4efb49
+                    "detect each project's build profile and launch env vars", 2026-11-26
+
+    VickiHub        modifications Copyright (C) 2026 Sonny Taylor
+                    (renaming, workspace adoption, the Tauri/React front end)
+
+Both are licensed GPL-3.0-or-later; the full text is in LICENSE. Per GPL-3.0
+section 5, the changed files and what changed are listed here.
+
+
+Taken from upstream, unmodified
+-------------------------------
+
+    src/tools.rs          finding git / cargo / MSVC, winget installs
+    src/fullscreen.rs     raw Win32 borderless fullscreen
+    Cargo.lock            every dependency pin, as upstream locked it
+
+Note: tools.rs and fullscreen.rs are compiled into *both* front ends — the
+Tauri crate pulls them in with #[path] rather than keeping a second copy.
+
+
+Upstream files, modified
+------------------------
+
+    Cargo.toml            package renamed mandyhub -> vickihub
+    Cargo.lock            the same one-line rename in the root package entry
+    src/main.rs           window title, header wordmark, credits, User-Agent,
+                          "not installed by VickiHub" message, browse-default
+                          folder, and default_workspace()/migrate_old_folders()
+                          now adopt an existing %LOCALAPPDATA%\Mandyhub folder
+                          instead of renaming it
+    src/slides.rs         the backgrounds folder follows the same adoption rule
+    README.md             rewritten: fork notice, change table, new sections
+
+
+New in this fork
+----------------
+
+    NOTICE                this file
+    LICENSE               GPL-3.0 text (upstream declared the licence in
+                          Cargo.toml but shipped no licence file)
+    tauri/                Tauri 2 shell: src/backend.rs (commands + events over
+                          the same logic), src/main.rs (registration), config,
+                          capabilities, generated icon
+    ui/                   React 18 + TypeScript + Tailwind front end, with
+                          shadcn/ui-style components (Radix + CVA)
+
+
+No game files, code or assets from the game are in this repository, in either
+front end, in any form. Everything the titles need is read at runtime from the
+player's own copy.

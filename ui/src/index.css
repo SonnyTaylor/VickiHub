@@ -1,0 +1,121 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 264 48% 5%;
+    --foreground: 270 30% 95%;
+    --card: 267 34% 10%;
+    --card-foreground: 270 30% 95%;
+    --popover: 266 40% 8%;
+    --popover-foreground: 270 30% 95%;
+    --primary: 330 100% 64%;
+    --primary-foreground: 0 0% 8%;
+    --secondary: 24 100% 62%;
+    --secondary-foreground: 0 0% 8%;
+    --muted: 266 24% 17%;
+    --muted-foreground: 268 16% 62%;
+    --accent: 175 70% 55%;
+    --accent-foreground: 0 0% 8%;
+    --destructive: 0 90% 62%;
+    --destructive-foreground: 0 0% 8%;
+    --border: 268 28% 20%;
+    --input: 268 28% 20%;
+    --ring: 330 100% 64%;
+    --radius: 0.9rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: hsl(330 100% 64% / 0.35);
+  }
+
+  /* Thin, dark scrollbars everywhere. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(268 30% 30%) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: hsl(268 30% 28%);
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: hsl(330 60% 45%);
+    background-clip: padding-box;
+  }
+}
+
+@layer components {
+  /* Frosted panel: what the egui build faked with painter ghosts. */
+  .glass {
+    background: linear-gradient(
+      160deg,
+      hsl(268 40% 14% / 0.82) 0%,
+      hsl(264 46% 8% / 0.72) 100%
+    );
+    backdrop-filter: blur(22px) saturate(140%);
+    -webkit-backdrop-filter: blur(22px) saturate(140%);
+    border: 1px solid hsl(0 0% 100% / 0.07);
+    box-shadow:
+      inset 0 1px 0 0 hsl(0 0% 100% / 0.06),
+      0 30px 80px -40px hsl(0 0% 0% / 0.9);
+  }
+
+  .text-gradient {
+    @apply bg-brand-gradient bg-clip-text text-transparent;
+  }
+
+  /* A hairline that fades out at both ends. */
+  .hairline {
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      hsl(268 40% 40% / 0.55) 20%,
+      hsl(330 100% 64% / 0.45) 50%,
+      hsl(268 40% 40% / 0.55) 80%,
+      transparent
+    );
+  }
+
+  .focus-ring {
+    @apply outline-none ring-offset-0 focus-visible:ring-2 focus-visible:ring-ring/70;
+  }
+
+  /* The scrolling log: no soft wrap, so long cargo lines stay readable. */
+  .log-line {
+    @apply whitespace-pre font-mono text-[11.5px] leading-[1.55] text-muted-foreground;
+  }
+  .log-line.error {
+    @apply text-neon-red;
+  }
+  .log-line.stage {
+    @apply text-neon-teal;
+  }
+}

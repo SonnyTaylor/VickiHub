@@ -1,47 +1,86 @@
 # VickiHub
 
-A community launcher for VIctory-based projects — a fork of [Mandyhub](https://github.com/Z-rox/mandyhub) by **Zettrox**.
+A community launcher for VIctory-based projects — games emulated natively on PC from files you supply.
 
-- **Projects from PortWatch:** the list of public projects, live, with their reported frame rate, the graphics cards they were made for, and whether PortWatch has verified them.
-- **Custom repo links:** add any GitHub repo by its link.
-- **Install once, play many times:** a project is downloaded and built on your PC once and stays installed.
-- **Updates:** installed projects are checked for new versions at start and every 15 minutes; an update can be installed now or later.
-- **Install folder:** choose where projects are downloaded and built (a big drive is best); installed projects can be moved there.
-- **Uninstall:** removes a project's download, build and shader cache (saves stay).
-- **Game files check:** Play stays off until the folder with your own game files is chosen.
-- **Fullscreen:** optional borderless fullscreen for the game window.
+> **VickiHub is a fork of [Mandyhub](https://github.com/Z-rox/mandyhub) by Zettrox.**
+> Mandyhub is the work this project exists because of: the launcher itself, its design, its project list and the whole idea of it are his. What we changed is listed below, honestly and in order.
 
-No game files are included or downloaded. You need your own copy of the game.
-
-## What this fork changes
-
-Only the identity, so far — the behaviour is upstream's:
-
-| | Mandyhub | VickiHub |
+| | Mandyhub (upstream) | VickiHub (this fork) |
 |---|---|---|
-| Crate / binary | `mandyhub` | `vickihub` |
+| Crate / binary | `mandyhub` | `vickihub`, plus `vickihub-tauri` |
 | Window title, header, credits | "Mandyhub" | "VickiHub" |
 | Its folder | `%LOCALAPPDATA%\Mandyhub` | `%LOCALAPPDATA%\VickiHub` |
 | Existing install of the other one | — | **adopted as-is** |
+| Interface | egui, immediate mode (kept) | egui **and** a new Tauri/React front end |
+| Licence | GPL-3.0-or-later | GPL-3.0-or-later (unchanged) |
 
-The adoption is deliberate: if `%LOCALAPPDATA%\VickiHub` does not exist but a `Mandyhub` folder does, VickiHub keeps using the Mandyhub folder under its own name. Repos, `target\` builds and shader caches are gigabytes of downloading and compiling, and renaming a folder a running game may be reading is not worth the risk. Backgrounds follow the same rule. Nothing is moved or deleted to switch back to upstream later.
+## What is whose
 
-## Requirements
+Upstream's, essentially untouched — this is the part that does the work:
 
-- Windows 10 or 11, 64-bit
-- To build projects: Git, Rust and the C++ build tools. VickiHub finds them where their installers put them, and **Install missing tools for me** installs what is missing with winget (Windows asks for permission).
+- `src/tools.rs` (finding git / cargo / the MSVC linker, winget installs) — reused **verbatim** by both front ends.
+- `src/fullscreen.rs` (raw Win32 borderless window) — reused **verbatim** by both front ends.
+- the launcher logic in `src/main.rs`: PortWatch parsing, `git clone` → `cargo build` → run, the game-folder check, the update check, the design language in `design.rs` / `look.rs`.
 
-## Build
+Changed by us in upstream's files: the rename (crate, window, header, credits, User-Agent), the folder name, and the **workspace adoption** rule — if `%LOCALAPPDATA%\VickiHub` does not exist but a `Mandyhub` folder does, VickiHub keeps using the Mandyhub folder under its own name rather than renaming a directory a running game may be reading. Repos, `target\` builds and shader caches are gigabytes of fetching and compiling and are not worth losing to a fork.
+
+Written for this fork:
+
+- `tauri/` — a Tauri 2 shell around the same backend, with the launcher's work exposed as `#[tauri::command]`s and three events (`stage`, `log`, `done`) instead of an `Arc<Mutex<Job>>` the UI polls.
+- `ui/` — the new front end: React 18 + TypeScript + Tailwind, with shadcn/ui-style components (Radix primitives + CVA, the same ones `npx shadcn@latest init` would drop in, placed by hand so no interactive CLI is needed).
+- `README.md`, `NOTICE`, `LICENSE` (upstream shipped no licence file; the same GPL-3.0 text applies either way).
+
+See [NOTICE](NOTICE) for the per-file attribution. Nothing here is hidden: everything upstream did is still in the tree and still builds.
+
+## Two front ends
+
+Both are wired to the same machinery and both work.
+
+**egui (upstream's interface, rebranded):**
 
 ```powershell
 cargo build --release
+.\target\release\vickihub.exe
 ```
 
-The launcher is `target\release\vickihub.exe`.
+**Tauri + React (the new one):**
 
-## Backgrounds
+```powershell
+cd ui
+npm install
+npm run build
+cd ..\tauri
+cargo build --release
+.\target\release\vickihub-tauri.exe
+```
 
-Put your own `.jpg` or `.png` pictures in `%LOCALAPPDATA%\VickiHub\backgrounds` (or in an adopted `%LOCALAPPDATA%\Mandyhub\backgrounds`). They slowly move and fade into each other behind the launcher. Without pictures, an animated scene is shown.
+`ui` must be built before the Tauri crate: its `dist/` is compiled into the executable (`build.frontendDist`). For UI work, `npm run dev` serves at `127.0.0.1:1420` and `cargo tauri dev` points the window at it with live reload.
+
+## Features
+
+Both front ends:
+
+- **Projects from PortWatch:** the public list, live, with reported frame rate, the GPUs they were made for, and whether PortWatch verified them.
+- **Custom repo links:** any GitHub repo, by link. **Local builds:** a `victory.exe` already on your PC can be added and launched without cloning or compiling anything.
+- **Install once, play many times:** downloaded and built on your PC once, then stays installed. Updates are checked and can be applied now or later.
+- **Install folder:** choose where projects are downloaded and built.
+- **Uninstall:** removes download, build and shader cache. Saves stay.
+- **Game files check:** Play stays off until the folder with your own game files is chosen.
+- **Borderless fullscreen**, the Series S profile, render scale, the "8 GB card" and "brighter shadows" switches, and a free-form `VICTORY_NAME=value` box for experts.
+
+Anti-virus note: an unsigned Rust binary that spawns `git`, `cargo` and a game executable trips heuristics occasionally — Defender once flagged the release ZIP as `Trojan:Script/Sabsik.EN.A!ml`. If you build it yourself from this tree, that is visible and verifiable.
+
+## Requirements
+
+- Windows 10 or 11, 64-bit. The Tauri front end needs the WebView2 runtime (present on Windows 11 and on up-to-date Windows 10).
+- To build projects: Git, Rust and the C++ build tools. VickiHub finds them where their installers put them, and **Install missing tools for me** fetches what is missing with winget (Windows asks for permission).
+- To build the launcher itself: Rust (egui) and Node 18+ (React UI).
+
+## Settings and folders
+
+- Settings: `%LOCALAPPDATA%\VickiHub\settings.json` (the egui build keeps its own in egui's storage, keyed by app name).
+- Projects, builds, caches and saves: an adopted `%LOCALAPPDATA%\Mandyhub`, or `%LOCALAPPDATA%\VickiHub`, or whatever *Settings → Install folder* says.
+- Pictures: put your own `.jpg` / `.png` / `.webp` in `%LOCALAPPDATA%\VickiHub\backgrounds` (or `…\Mandyhub\backgrounds`). They cross-fade behind the launcher; without them, the animated scene is shown.
 
 ## Licence
 
@@ -49,4 +88,9 @@ GPL-3.0-or-later, as upstream. See [LICENSE](LICENSE).
 
 ## Credits
 
-VickiHub by **Zettrox** — a fork of **Mandyhub**, which is his work. Project list from [PortWatch](https://portwatch-vi.xyz). The projects are their authors' work, built on [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and its contributors.
+- **Mandyhub** by **Zettrox** — the launcher, its design and this project's foundation.
+- Project list from [PortWatch](https://portwatch-vi.xyz).
+- **VIctory** by Marvisak and its contributors — the compatibility layer these projects are built on.
+- `codec-d/cool_fox` and every other listed project belongs to its author.
+
+No game files are included or downloaded: you need your own copy of the game. Nothing here is affiliated with or endorsed by the game's publisher.
