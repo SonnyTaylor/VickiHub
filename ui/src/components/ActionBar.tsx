@@ -7,6 +7,7 @@ import {
   FolderOpen,
   FolderPlus,
   FolderSearch,
+  Gamepad2,
   Play,
   RotateCw,
   Save,
@@ -43,6 +44,7 @@ export function ActionBar({
   onFindGame,
   onShowFiles,
   onOpenSaves,
+  onOpenPad,
 }: {
   project: Project | null;
   state?: RepoState;
@@ -61,6 +63,7 @@ export function ActionBar({
   onFindGame: () => void;
   onShowFiles: () => void;
   onOpenSaves: () => void;
+  onOpenPad: () => void;
 }) {
   const installed = !!state?.installed;
   const hasUpdate =
@@ -139,6 +142,9 @@ export function ActionBar({
       </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <IconButton label="Pad: press buttons in the running title" onClick={onOpenPad}>
+          <Gamepad2 className="h-4 w-4" />
+        </IconButton>
         <IconButton label={logOpen ? "Hide the log" : "Show the log"} onClick={onToggleLog} active={logOpen}>
           <TerminalSquare className="h-4 w-4" />
         </IconButton>

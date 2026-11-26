@@ -10,6 +10,7 @@ import { ActionBar } from "@/components/ActionBar";
 import { LogPanel, type LogLine } from "@/components/LogPanel";
 import { FilesDialog, SettingsDialog } from "@/components/SettingsDialog";
 import { SavesDialog } from "@/components/SavesDialog";
+import { PadDialog } from "@/components/PadDialog";
 import { ModsDialog } from "@/components/ModsDialog";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/pane";
@@ -50,6 +51,7 @@ export default function App() {
   const exitAfter = useRef(false);
   const [savesOpen, setSavesOpen] = useState(false);
   const [modsOpen, setModsOpen] = useState(false);
+  const [padOpen, setPadOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const logId = useRef(0);
 
@@ -446,6 +448,7 @@ export default function App() {
               onPickDump={pickDump}
               onAddDump={addDump}
               onOpenSaves={() => setSavesOpen(true)}
+              onOpenPad={() => setPadOpen(true)}
             />
 
             <LogPanel
@@ -483,6 +486,14 @@ export default function App() {
           }}
           onDetectTools={toolsAgain}
           onInstallTools={installTools}
+        />
+
+        <PadDialog
+          open={padOpen}
+          onOpenChange={setPadOpen}
+          repo={project?.repo ?? null}
+          playing={busy && stage === "Playing"}
+          onLog={pushLog}
         />
 
         <SavesDialog

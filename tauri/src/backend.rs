@@ -194,6 +194,11 @@ pub struct Saved {
     /// Mirrors the player added, by the repo they stand in for.
     #[serde(default)]
     pub mirrors: HashMap<String, String>,
+    /// Press A every couple of seconds for the first two minutes: these titles
+    /// open on menus and title screens that will not move without a pad, and a
+    /// keyboard alone leaves the player looking at "CONTROLLER DISCONNECTED".
+    #[serde(default)]
+    pub auto_input: bool,
 }
 
 /// A game folder: the stock dump, or a mirror a mod built (hardlinks with the
@@ -1136,6 +1141,30 @@ pub fn startup_do() -> Option<String> {
     std::env::var("VICKIHUB_DO").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
+/// Presses buttons in the running game: names the runtime understands, one
+/// per word ("A", "DOWN DOWN A"). The runtime reads the file within ~50ms,
+/// empties it, and holds each button for 150ms.
+#[tauri::command]
+pub fn send_press(hub: tauri::State<'_, Hub>, repo: String, buttons: String) -> Result<(), String> {
+    let saved = hub.saved.lock().unwrap().clone();
+    let path = press_file(&saved, &repo);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let known = ["A", "B", "UP", "DOWN", "LEFT", "RIGHT", "MENU", "START", "VIEW"];
+    let clean: Vec<&str> = buttons
+        .split_whitespace()
+        .filter(|b| known.contains(&b.to_ascii_uppercase().as_str()) || b.to_ascii_uppercase().starts_with("LS_") || b.to_ascii_uppercase().starts_with("RS_"))
+        .collect();
+    if clean.is_empty() {
+        return Err(format!("\"{buttons}\" has no button this runtime knows (A, B, UP, DOWN, LEFT, RIGHT, MENU, VIEW, LS_*, RS_*)"));
+    }
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| e.to_string())?;
+    writeln!(f, "{}", clean.join(" ")).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn exit_after_job() -> bool {
     std::env::var("VICKIHUB_EXIT_AFTER").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false)
@@ -1234,6 +1263,13 @@ fn mods_dir(saved: &Saved) -> PathBuf {
 
 fn mod_dir(saved: &Saved, repo: &str) -> PathBuf {
     mods_dir(saved).join(slug(repo))
+}
+
+/// Where the pad writes button names for the runtime to pick up
+/// (`VICTORY_PRESS_FILE`). In the launcher's cache folder, not the repo: the
+/// runtime empties this file, and a checkout should not change while it plays.
+pub fn press_file(saved: &Saved, repo: &str) -> PathBuf {
+    workspace_of(saved).join("cache").join(slug(repo)).join("press.txt")
 }
 
 fn keep_dir(saved: &Saved, repo: &str) -> PathBuf {
@@ -2115,6 +2151,17 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
     let _ = std::fs::create_dir_all(&cache);
     c.env("VICTORY_DATA_DIR", &data);
     c.env("VICTORY_CACHE_DIR", &cache);
+    let pad = press_file(saved, &p.repo);
+    if let Some(dir) = pad.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&pad, "");
+    c.env("VICTORY_PRESS_FILE", &pad);
+    if saved.auto_input {
+        c.env("VICTORY_AUTO_INPUT", "1");
+        emit_line(app, "auto input: A every 2s for the first two minutes".to_string());
+    }
+    emit_line(app, format!("pad file: {}", pad.display()));
     let mut extra = saved.extra_env.clone();
     if saved.fix_8gb {
         extra.push_str("\nVICTORY_TEXTURE_DROP_MIPS=2\nVICTORY_NULL_COLOR=grey");

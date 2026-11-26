@@ -36,6 +36,7 @@ export type Saved = {
   mods: ModEntry[];
   save_profile: string;
   isolate_saves: string[];
+  auto_input: boolean;
 };
 
 export type RepoState = {
@@ -128,6 +129,7 @@ export const api = {
   exitAfterJob: () => invoke<boolean>("exit_after_job"),
   quit: (code: number) => invoke<void>("quit", { code }),
   setMirror: (repo: string, mirror: string) => invoke<Bootstrap>("set_mirror", { repo, mirror }),
+  sendPress: (repo: string, buttons: string) => invoke<void>("send_press", { repo, buttons }),
   backgrounds: () => invoke<string[]>("backgrounds"),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   openProjectFolder: (project: Project) => invoke<void>("open_project_folder", { project }),

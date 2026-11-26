@@ -88,6 +88,17 @@ recorded, the log opens, and the detail pane offers the build that was working
 before it, because that is the one you want at 11pm. The log has a **Save**
 button, which is the first thing anyone will ask you for.
 
+## A pad, when there is no pad
+
+These titles open on account pickers and title screens that do not move without
+a controller — a keyboard alone leaves you looking at "CONTROLLER DISCONNECTED".
+The runtimes carry an input path for exactly this and nothing turns it on:
+`VICTORY_PRESS_FILE` (button names polled from a file every ~50 ms) and
+`VICTORY_AUTO_INPUT`. VickiHub sets the first to a file of its own in the cache
+folder, offers **Pad** in the action bar to press A/B/d-pad/Menu live while the
+game runs, and a Settings switch that presses A every two seconds for the first
+two minutes so the menus walk themselves.
+
 ## Saves
 
 Saves are the only thing here that cannot be re-downloaded, and every launcher

@@ -118,6 +118,12 @@ export function SettingsDialog({
             onChange={(v) => set("fullscreen", v)}
           />
           <Toggle
+            label="Press A through the first menus"
+            hint="Titles open on screens that need a pad. This presses A (Enter) every two seconds for the first two minutes."
+            checked={draft.auto_input}
+            onChange={(v) => set("auto_input", v)}
+          />
+          <Toggle
             label="Update builds by themselves"
             hint="When a newer commit appears, install it while nothing else is running. The previous build is kept, so you can roll back."
             checked={draft.auto_update}

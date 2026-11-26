@@ -68,6 +68,7 @@ fn main() {
             startup_dialog,
             startup_do,
             exit_after_job,
+            send_press,
             quit,
             set_mirror,
             backgrounds,
