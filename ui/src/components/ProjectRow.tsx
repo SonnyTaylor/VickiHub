@@ -101,6 +101,11 @@ export function ProjectRow({
             <CheckCircle2 className="h-2.5 w-2.5" /> verified
           </Badge>
         )}
+        {project.no_repo && (
+          <span title="PortWatch lists this build, but its code is offline — nothing to clone">
+            <Badge variant="outline">no repo</Badge>
+          </span>
+        )}
         {project.custom && <Badge variant="pink">custom</Badge>}
         {project.render !== null && (
           <span className="ml-auto flex items-center gap-1 font-mono text-[10px] text-muted-foreground/70">

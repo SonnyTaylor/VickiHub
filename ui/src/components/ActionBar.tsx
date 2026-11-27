@@ -166,7 +166,8 @@ export function ActionBar({
             variant="brand"
             size="lg"
             className="h-10 min-w-[116px] px-5"
-            disabled={!project || busy || !!project?.local_exe}
+            disabled={!project || busy || !!project?.local_exe || !!project?.no_repo}
+            title={project?.no_repo ? "PortWatch lists this build, but its code is offline" : undefined}
             onClick={onInstall}
           >
             <Download className={cn("h-4 w-4", busy && "animate-pulse")} />

@@ -13,6 +13,8 @@ export type Project = {
   summary: string;
   custom: boolean;
   local_exe: string | null;
+  /** PortWatch lists it, but the code is offline: nothing to clone. */
+  no_repo: boolean;
 };
 
 /** What is kept between runs. Mirrors `backend::Saved`. */

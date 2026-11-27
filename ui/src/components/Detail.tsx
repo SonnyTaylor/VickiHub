@@ -86,6 +86,11 @@ export function Detail({
                 </Badge>
               )}
             </div>
+            {project.no_repo && (
+              <span title="its code went offline; PortWatch lists it for the record">
+                <Badge variant="outline">no public repo</Badge>
+              </span>
+            )}
             {mirror && (
               <span title={`upstream ${project.repo} is gone from GitHub; cloned from ${mirror}`}>
                 <Badge variant="orange">via mirror</Badge>

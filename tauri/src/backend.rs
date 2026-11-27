@@ -75,6 +75,11 @@ pub struct RuntimeSpec {
     pub setup: Vec<RecipeStep>,
 }
 
+/// PortWatch ids whose project is listed without a repo (the code went offline)
+/// but which still have a known home, so an install can follow the mirror
+/// instead of the entry being dropped from the list entirely.
+const ID_ALIASES: &[(&str, &str)] = &[("cgbj", "codec-d/cool_fox")];
+
 /// Recipes for projects whose own instructions do not fit the default shape.
 /// A `vickihub.json` in the repo always wins over these.
 const KNOWN_RECIPES: &[(&str, &str)] = &[(
@@ -145,6 +150,11 @@ pub struct Project {
     /// A build already on this PC (not downloaded or built by the launcher).
     #[serde(default)]
     pub local_exe: Option<String>,
+    /// PortWatch lists this build but has no public repo for it (its code went
+    /// offline). Nothing can be cloned; it is listed for the record, and stays
+    /// playable only if a build of it is already on this PC.
+    #[serde(default)]
+    pub no_repo: bool,
 }
 
 /// What is kept between runs.
@@ -786,10 +796,23 @@ fn fetch_portwatch() -> Result<Vec<Project>, String> {
     let mut out: Vec<Project> = efforts
         .iter()
         .filter_map(|e| {
-            let repo = e["repo"].as_str()?.to_string();
-            parse_repo(&repo)?;
-            if names_the_game(&repo) || names_the_game(e["name"].as_str().unwrap_or("")) {
-                return None;
+            let name = e["name"].as_str().unwrap_or("");
+            let listed_repo = e["repo"].as_str().map(str::to_string);
+            let alias = e["id"]
+                .as_str()
+                .and_then(|id| ID_ALIASES.iter().find(|(from, _)| *from == id))
+                .map(|(_, to)| to.to_string());
+            // No repo and no alias: still listed, just not installable.
+            let (repo, no_repo) = match (listed_repo, alias) {
+                (Some(r), _) => (r, false),
+                (None, Some(a)) => (a, false),
+                (None, None) => (format!("listed:{}", e["id"].as_str().unwrap_or(name)), true),
+            };
+            if !no_repo {
+                parse_repo(&repo)?;
+                if names_the_game(&repo) || names_the_game(name) {
+                    return None;
+                }
             }
             if e["stats"]["missing"].as_bool() == Some(true) || e["stats"]["archived"].as_bool() == Some(true) {
                 return None;
@@ -807,12 +830,38 @@ fn fetch_portwatch() -> Result<Vec<Project>, String> {
                 summary: clean_text(e["summary"].as_str().unwrap_or("")),
                 custom: false,
                 local_exe: None,
+                no_repo,
                 repo,
             })
         })
         .collect();
-    let score = |p: &Project| p.render.unwrap_or(0.0) * 10.0 + p.fps.unwrap_or(0.0) + if p.verified { 5.0 } else { 0.0 };
-    out.sort_by(|a, b| score(b).total_cmp(&score(a)));
+    // A mirror should outlive the row that led to it. PortWatch already lists
+    // CGBJ without a repo; if it ever drops the row too, the alias would find
+    // nothing and the only build of that project would vanish from the launcher
+    // even though its code is still on GitHub under a mirror.
+    for (id, repo) in ID_ALIASES {
+        if out.iter().any(|p| &p.repo == repo) {
+            continue;
+        }
+        out.push(Project {
+            name: id.to_uppercase(),
+            repo: repo.to_string(),
+            branch: None,
+            gpu: Vec::new(),
+            fps: None,
+            render: None,
+            verified: false,
+            summary: "Listed by VickiHub rather than PortWatch: the project's own repo is gone, and this is its mirror.".into(),
+            custom: false,
+            local_exe: None,
+            no_repo: false,
+        });
+    }
+
+    // The array arrives in PortWatch's own order, which is their ranking. This
+    // used to re-sort by an invented score (render*10 + fps + verified); when
+    // their top project changed, the launcher showed a different order than the
+    // site and the list looked wrong to anyone comparing the two.
     Ok(out)
 }
 
@@ -880,6 +929,7 @@ pub fn add_custom(hub: tauri::State<'_, Hub>, link: String) -> Result<Project, S
         summary: "Added by link.".into(),
         custom: true,
         local_exe: None,
+        no_repo: false,
     };
     saved.custom.push(p.clone());
     saved.selected = Some(repo);
@@ -938,6 +988,7 @@ pub fn add_local_exe(hub: tauri::State<'_, Hub>, path: String) -> Result<Project
         summary: format!("Started from {} — nothing is downloaded or built.", exe.display()),
         custom: true,
         local_exe: Some(exe.display().to_string()),
+        no_repo: false,
     };
     let mut saved = hub.saved.lock().unwrap();
     saved.custom.retain(|c| c.repo != repo);
@@ -1051,6 +1102,7 @@ fn local_project(exe: &Path) -> Project {
         summary: format!("Started from {} — nothing is downloaded or built.", exe.display()),
         custom: true,
         local_exe: Some(exe.display().to_string()),
+        no_repo: false,
     }
 }
 
