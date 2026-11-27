@@ -1712,6 +1712,51 @@ fn adopt_stray_saves(saved: &Saved, repo: &str) -> Option<PathBuf> {
     Some(stray)
 }
 
+/// Copies crash artefacts the title left in its temp folder into the
+/// workspace, so they survive the next launch and can be attached to a report.
+/// The title's own T: drive is `<data dir>\<title id>	emp`.
+fn collect_crash_files(saved: &Saved, repo: &str, since: std::time::SystemTime) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let root = data_dir(saved, repo);
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let interesting = name.ends_with(".dmp") || name.contains(".crash.log");
+            let fresh = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(since).ok())
+                .map(|d| d.as_secs() < 3600)
+                .unwrap_or(true);
+            if interesting && fresh {
+                found.push(path);
+            }
+        }
+    }
+    if found.is_empty() {
+        return found;
+    }
+    let dest_dir = workspace_of(saved).join("crashes").join(slug(repo)).join(epoch_now().to_string());
+    let _ = std::fs::create_dir_all(&dest_dir);
+    let mut kept = Vec::new();
+    for from in found {
+        let name = from.file_name().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("crash.bin"));
+        let to = dest_dir.join(name);
+        if std::fs::copy(&from, &to).is_ok() {
+            kept.push(to);
+        }
+    }
+    kept
+}
+
 fn epoch_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2129,6 +2174,7 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         return Err("choose the folder with your game files first".into());
     }
     stage(app, "Playing");
+    let started = std::time::SystemTime::now();
     let ws = workspace_of(saved);
     let manifest = manifest_for(saved, &p.repo);
     let game_exe = PathBuf::from(&saved.game_dir).join(EXE_NAME);
@@ -2242,7 +2288,10 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         Some(session.clone()),
     )?;
 
-    let summary = session.lock().unwrap().summary();
+    let (summary, memory) = {
+        let s = session.lock().unwrap();
+        (s.summary(), s.memory)
+    };
     let (fps, ms, worst) = match summary {
         Some((f, m, w)) => (Some(f), Some(m), Some(w)),
         None => (None, None, None),
@@ -2263,7 +2312,27 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         }),
     );
     if code != 0 {
-        return Err(format!("the game exited with code {code}"));
+        let why = classify_exit(code);
+        emit_line(app, format!("the title stopped: {why}"));
+        let kept = collect_crash_files(saved, &p.repo, started);
+        if kept.is_empty() {
+            emit_line(app, "no crash dump was written".to_string());
+        } else {
+            for f in &kept {
+                emit_line(app, format!("crash file kept: {}", f.display()));
+            }
+        }
+        if let Some((load, free)) = memory {
+            if load >= 80.0 || free < 2048.0 {
+                emit_line(
+                    app,
+                    format!(
+                        "the title reported {load:.0}% memory load with {free:.0} MB free - these builds expect far more than this machine has, which is a common reason to stop like this"
+                    ),
+                );
+            }
+        }
+        return Err(format!("{why}"));
     }
     Ok(())
 }
@@ -2338,12 +2407,32 @@ fn stage(app: &AppHandle, text: &str) {
 #[derive(Default, Clone)]
 pub struct Session {
     pub samples: Vec<(f64, f64)>,
+    /// What the title reported about memory, if it said (its crash handler logs
+    /// it): (load percent, free MB).
+    pub memory: Option<(f64, f64)>,
 }
 
 impl Session {
     fn watch(&mut self, line: &str) {
         if let Some((fps, ms)) = parse_frame_report(line) {
             self.samples.push((fps, ms));
+        }
+        if let Some((key, value)) = backtick_pair(line) {
+            match key.as_str() {
+                "memory.load_percent" => {
+                    if let Ok(pct) = value.parse::<f64>() {
+                        let free = self.memory.map(|m| m.1).unwrap_or(0.0);
+                        self.memory = Some((pct, free));
+                    }
+                }
+                "system.memory.free" => {
+                    if let Ok(kb) = value.parse::<f64>() {
+                        let load = self.memory.map(|m| m.0).unwrap_or(0.0);
+                        self.memory = Some((load, kb / 1024.0));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -2366,6 +2455,44 @@ impl Session {
         let ms = if median > 0.0 { 1000.0 / median } else { 0.0 };
         Some((median, ms, worst))
     }
+}
+
+/// Windows exception codes, said in words. A launcher that reports
+/// "-1073741819" has told the player nothing.
+pub fn classify_exit(code: i32) -> String {
+    let name = match code as u32 {
+        0xC000_0005 => "access violation — the title wrote somewhere it should not",
+        0xC000_001D => "illegal instruction",
+        0xC000_008C => "array bounds exceeded",
+        0xC000_0094 => "integer divide by zero",
+        0xC000_00FD => "stack overflow",
+        0xC000_0135 => "a DLL was not found",
+        0xC000_0139 => "a DLL entry point was not found",
+        0xC000_0374 => "heap corruption",
+        0xC000_0409 => "the process was terminated (fail fast)",
+        0xC000_0420 => "the process could not be created",
+        0xC000_0602 => "fail fast exception",
+        0x8000_0003 => "a breakpoint was hit",
+        0xC000_041D => "out of memory — the allocation the title asked for was refused",
+        _ => {
+            if code == 0 {
+                return "finished".into();
+            }
+            return format!("exited with code {code}");
+        }
+    };
+    format!("{name} (0x{:08X})", code as u32)
+}
+
+/// `… parameter `memory.load_percent`, value: `88`` → ("memory.load_percent", "88")
+fn backtick_pair(line: &str) -> Option<(String, String)> {
+    // "… parameter `memory.load_percent`, value: `88`"
+    //   [0] before   [1] key              [2] ", value: "   [3] value
+    let parts: Vec<&str> = line.split('`').collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    Some((parts[1].to_string(), parts[3].to_string()))
 }
 
 /// `… 1.3 fps, 786.4 ms/frame …` → (1.3, 786.4)

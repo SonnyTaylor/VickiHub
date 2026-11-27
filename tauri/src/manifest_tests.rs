@@ -90,3 +90,34 @@ fn a_default_manifest_is_the_empty_one() {
     assert!(m.runtime.setup.is_empty());
     assert!(m.runtime.env.is_empty());
 }
+
+// ---------------------------------------------------------------- crashes
+
+use super::{backtick_pair, classify_exit};
+
+#[test]
+fn exit_codes_are_said_in_words() {
+    assert!(classify_exit(0xC000_0005u32 as i32).contains("access violation"));
+    assert!(classify_exit(0xC000_041Du32 as i32).contains("out of memory"));
+    assert_eq!(classify_exit(0), "finished");
+    assert!(classify_exit(42).contains("42"));
+}
+
+#[test]
+fn the_titles_memory_report_is_readable() {
+    // The crash handler logs pairs like this before it writes the dump.
+    let line = "INFO title: BacktraceBreakpad:...:parameter `memory.load_percent`, value: `88`";
+    assert_eq!(backtick_pair(line), Some(("memory.load_percent".to_string(), "88".to_string())));
+    assert_eq!(backtick_pair("no ticks here"), None);
+}
+
+#[test]
+fn a_session_keeps_the_memory_the_title_reported() {
+    use super::Session;
+    let mut s = Session::default();
+    s.watch("... parameter `system.memory.free`, value: `1882616`");
+    s.watch("... parameter `memory.load_percent`, value: `88`");
+    let (load, free) = s.memory.expect("memory reported");
+    assert_eq!(load, 88.0);
+    assert!((free - 1838.5).abs() < 1.0, "1882616 KB is about 1838 MB, got {free}");
+}

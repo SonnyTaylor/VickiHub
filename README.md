@@ -83,6 +83,13 @@ the only thing there is to go on.
 
 ### When a build falls over
 
+A crash gets a sentence instead of a number: `-1073741819` is reported as *"access
+violation — the title wrote somewhere it should not (0xC0000005)"*, the dump and
+crash log the title left in its temp folder are copied to
+`<workspace>\crashes\<repo>\<epoch>\` before the next launch can overwrite them,
+and if the title's crash handler logged its own memory figures the launcher says
+so (your last one: 88% load, 1.8 GB free).
+
 A non-zero exit code is treated as a result, not a console error: the run is
 recorded, the log opens, and the detail pane offers the build that was working
 before it, because that is the one you want at 11pm. The log has a **Save**
