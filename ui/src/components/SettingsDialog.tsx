@@ -118,6 +118,12 @@ export function SettingsDialog({
             onChange={(v) => set("fullscreen", v)}
           />
           <Toggle
+            label="The title's own upscaler (FSR)"
+            hint="Its pipeline state is AMD-shaped. If a run ends badly right after 'FSR4 ... falling back', turn this off and try again."
+            checked={draft.own_upscaler}
+            onChange={(v) => set("own_upscaler", v)}
+          />
+          <Toggle
             label="Press A through the first menus"
             hint="Titles open on screens that need a pad. This presses A (Enter) every two seconds for the first two minutes."
             checked={draft.auto_input}

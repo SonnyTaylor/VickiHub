@@ -39,6 +39,7 @@ export type Saved = {
   save_profile: string;
   isolate_saves: string[];
   auto_input: boolean;
+  own_upscaler: boolean;
 };
 
 export type RepoState = {

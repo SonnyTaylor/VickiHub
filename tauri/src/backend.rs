@@ -338,6 +338,11 @@ pub struct Saved {
     /// Mirrors the player added, by the repo they stand in for.
     #[serde(default)]
     pub mirrors: HashMap<String, String>,
+    /// Ask for the title's own upscaler (FSR). Its pipeline state is AMD-shaped:
+    /// on other cards every FSR4 pass fails to deserialize and falls back, and
+    /// that is the last thing in the log before this title stops on some builds.
+    #[serde(default = "default_true")]
+    pub own_upscaler: bool,
     /// Press A every couple of seconds for the first two minutes: these titles
     /// open on menus and title screens that will not move without a pad, and a
     /// keyboard alone leaves the player looking at "CONTROLLER DISCONNECTED".
@@ -651,6 +656,10 @@ fn source_for(saved: &Saved, repo: &str) -> (String, Option<String>) {
         Some(m) => (m.clone(), Some(m)),
         None => (repo.to_string(), None),
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn slug(repo: &str) -> String {
@@ -1872,12 +1881,15 @@ fn collect_crash_files(saved: &Saved, repo: &str, since: std::time::SystemTime) 
             }
             let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
             let interesting = name.ends_with(".dmp") || name.contains(".crash.log");
+            // Written during this run, not before it: a dump from an earlier
+            // crash sits in the same folder, and copying it again would report
+            // today's crash with yesterday's evidence.
             let fresh = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(since).ok())
                 .map(|d| d.as_secs() < 3600)
-                .unwrap_or(true);
+                .unwrap_or(false);
             if interesting && fresh {
                 found.push(path);
             }
@@ -1886,7 +1898,8 @@ fn collect_crash_files(saved: &Saved, repo: &str, since: std::time::SystemTime) 
     if found.is_empty() {
         return found;
     }
-    let dest_dir = workspace_of(saved).join("crashes").join(slug(repo)).join(epoch_now().to_string());
+    let base = workspace_of(saved).join("crashes").join(slug(repo));
+    let dest_dir = base.join(epoch_now().to_string());
     let _ = std::fs::create_dir_all(&dest_dir);
     let mut kept = Vec::new();
     for from in found {
@@ -1894,6 +1907,21 @@ fn collect_crash_files(saved: &Saved, repo: &str, since: std::time::SystemTime) 
         let to = dest_dir.join(name);
         if std::fs::copy(&from, &to).is_ok() {
             kept.push(to);
+        }
+    }
+    // Three crashes is plenty to keep: dumps are ~30 MB each.
+    if let Ok(entries) = std::fs::read_dir(&base) {
+        let mut dirs: Vec<(u64, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let at = e.file_name().to_string_lossy().parse::<u64>().ok()?;
+                Some((at, e.path()))
+            })
+            .collect();
+        dirs.sort();
+        while dirs.len() > 3 {
+            let (_, oldest) = dirs.remove(0);
+            let _ = std::fs::remove_dir_all(oldest);
         }
     }
     kept
@@ -2370,7 +2398,11 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
     let recipe_has_args = manifest.as_ref().map(|(m, _)| !m.runtime.args.is_empty()).unwrap_or(false);
     if saved.series_s && !recipe_has_args {
         c.args(["--console", "series-s"]);
-        c.env("VICTORY_OWN_UPSCALER", "1");
+        if saved.own_upscaler {
+            c.env("VICTORY_OWN_UPSCALER", "1");
+        } else {
+            emit_line(app, "own upscaler off for this run".to_string());
+        }
         c.env("VICTORY_RENDER_SCALE", format!("{:.2}", saved.render_scale));
     }
     let data = data_dir(saved, &p.repo);
