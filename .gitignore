@@ -7,3 +7,9 @@ tauri/gen/
 ui/node_modules/
 ui/dist/
 ui/.vite/
+
+# Debug artefacts: screenshots and captured output, never part of the source
+a*.png
+shot-*.png
+stdout.txt
+stderr.txt
