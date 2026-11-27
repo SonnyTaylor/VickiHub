@@ -150,6 +150,11 @@ Both front ends:
 - **Projects from PortWatch:** the public list, live, with reported frame rate, the GPUs they were made for, and whether PortWatch verified them.
 - **Custom repo links:** any GitHub repo, by link. **Local builds:** a `victory.exe` already on your PC can be added and launched without cloning or compiling anything.
 - **Projects that describe themselves.** Not every project is a cargo workspace with a `victory` binary at its root. A repo can ship a `vickihub.json` saying how it builds (`steps`: commands, working directories, skip-if markers) and how it runs (`exe`, `args` with `${GAME_EXE}`/`${GAME_DIR}`, `env`, one-time `setup` steps). [ScarlettPort](https://github.com/ZigZagBoi1/ScarlettPort) is the worked example — its runtime lives under `runtimeictory`, needs two `/EXPORT` link arguments and the Agility SDK, and sets `VICTORY_NO_WATCHDOG=1` so slow first runs are not killed; the launcher ships that recipe and follows it. Repos without one build the plain VIctory way, as before.
+- **Knows your graphics card.** Read from the display class in the registry at
+  start (no WMI, no subprocess), skipping the virtual adapters that share it —
+  this machine has three. Projects made for your vendor are marked **yours** and
+  a **Mine** filter shows them, because the NVIDIA/AMD chips next to it are only
+  PortWatch's tags and cannot tell a 12 GB 3060 from a 24 GB 7900 XTX.
 - **Mirrors for repos that are gone.** Upstreams in this scene get deleted, and a deleted repo takes every fork's link with it. The launcher ships with the mirrors it knows — `codec-d/cool_fox` → [DoubleGhosty/cool_fox](https://github.com/DoubleGhosty/cool_fox), an unmodified mirror at the same commit — and uses a mirror for both the clone and the update check. Your own mirrors are added in Settings and win over the built-in ones.
 - **Install once, play many times:** downloaded and built on your PC once, then stays installed. Updates are checked and can be applied now or later.
 - **Install folder:** choose where projects are downloaded and built.
@@ -159,6 +164,13 @@ Both front ends:
 - The Series S profile, render scale, the "8 GB card" and "brighter shadows" switches, and a free-form `VICTORY_NAME=value` box for experts.
 
 Anti-virus note: an unsigned Rust binary that spawns `git`, `cargo` and a game executable trips heuristics occasionally — Defender once flagged the release ZIP as `Trojan:Script/Sabsik.EN.A!ml`. If you build it yourself from this tree, that is visible and verifiable.
+
+## Run history
+
+Every run appends a line to `<workspace>\history.csv` — epoch, repo, median fps,
+median frame time, worst fps, exit code, session number, build kind — and the
+detail pane shows the change from the previous run, so "is this build better"
+has an answer that survives the next launch.
 
 ## Unattended runs
 

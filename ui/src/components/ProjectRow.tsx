@@ -14,11 +14,14 @@ export function ProjectRow({
   project,
   selected,
   state,
+  forMine,
   onClick,
 }: {
   project: Project;
   selected: boolean;
   state?: RepoState;
+  /** Made for the card in this machine. */
+  forMine?: boolean;
   onClick: () => void;
 }) {
   const hasUpdate =
@@ -90,6 +93,11 @@ export function ProjectRow({
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {forMine && (
+          <span title="Made for the graphics card in this PC">
+            <Badge variant="verified">yours</Badge>
+          </span>
+        )}
         {project.gpu.length === 0 && <Badge variant="outline">any gpu</Badge>}
         {project.gpu.map((g) => (
           <Badge key={g} variant={gpuVariant(g)}>

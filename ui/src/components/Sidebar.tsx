@@ -1,11 +1,11 @@
 import { useState } from "react";
 import type { RefObject } from "react";
-import { HardDrive, Loader2, Plus, Puzzle, Radar, RefreshCw, Save, Search, Settings as SettingsIcon, Trash2, Wrench } from "lucide-react";
+import { Cpu, HardDrive, Loader2, Plus, Puzzle, Radar, RefreshCw, Save, Search, Settings as SettingsIcon, Trash2, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ProjectRow } from "@/components/ProjectRow";
 import { cn } from "@/lib/utils";
-import type { Project, RepoState, ToolsInfo } from "@/lib/api";
+import type { GpuInfo, Project, RepoState, ToolsInfo } from "@/lib/api";
 
 const FILTERS = ["All", "NVIDIA", "AMD", "Verified"];
 
@@ -27,6 +27,7 @@ export function Sidebar({
   onOpenMods,
   onOpenSaves,
   modCount,
+  gpu,
   onRemoveCustom,
   onInstallTools,
 }: {
@@ -46,6 +47,7 @@ export function Sidebar({
   onOpenMods: () => void;
   onOpenSaves: () => void;
   modCount: number;
+  gpu: GpuInfo | null;
   searchRef?: RefObject<HTMLInputElement>;
   onRemoveCustom: (repo: string) => void;
   onInstallTools: () => void;
@@ -55,9 +57,15 @@ export function Sidebar({
   const [link, setLink] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
 
+  // The vendor of the card in this machine, if it was found.
+  const mine = gpu?.vendor ?? "";
+  const forMine = (p: Project) =>
+    !!mine && p.gpu.some((g) => g.toLowerCase().includes(mine) || (mine === "amd" && /rdna|radeon/i.test(g)));
+
   const shown = projects.filter((p) => {
     const q = query.trim().toLowerCase();
     if (q && !`${p.name} ${p.repo}`.toLowerCase().includes(q)) return false;
+    if (filter === "Mine") return forMine(p) || p.gpu.length === 0;
     if (filter === "NVIDIA") return p.gpu.some((g) => g.toLowerCase().includes("nvidia"));
     if (filter === "AMD") return p.gpu.some((g) => /amd|rdna/i.test(g));
     if (filter === "Verified") return p.verified;
@@ -119,10 +127,11 @@ export function Sidebar({
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {FILTERS.map((f) => (
+          {[...(mine ? ["Mine"] : []), ...FILTERS].map((f) => (
             <button
               key={f}
               onClick={() => setFilter(f)}
+              title={f === "Mine" ? `Made for your ${gpu?.name ?? "card"}` : undefined}
               className={cn(
                 "rounded-full border px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider transition-all",
                 filter === f
@@ -186,6 +195,7 @@ export function Sidebar({
                 project={p}
                 selected={selected === p.repo}
                 state={states[p.repo]}
+                forMine={forMine(p)}
                 onClick={() => onSelect(p.repo)}
               />
               {p.custom && (
@@ -201,6 +211,16 @@ export function Sidebar({
           ))}
         </div>
       </div>
+
+      {gpu?.name && (
+        <div className="flex items-center gap-1.5 border-t border-white/[0.06] px-4 py-2 text-[10.5px] text-muted-foreground/80">
+          <Cpu className="h-3 w-3 shrink-0" />
+          <span className="truncate" title={`${gpu.name}${gpu.vram_gb ? ` · ${gpu.vram_gb} GB` : ""}`}>
+            {gpu.name}
+            {gpu.vram_gb ? ` · ${gpu.vram_gb} GB` : ""}
+          </span>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-1.5 border-t border-white/[0.06] px-4 py-2.5">
         <Button

@@ -101,12 +101,21 @@ export type SavesInfo = {
 export type FileItem = { name: string; ok: boolean };
 export type FilesCheck = { dir: string; empty: boolean; ok: boolean; items: FileItem[] };
 export type ToolsInfo = { ready: boolean; missing: string[] };
+
+/** The card actually in this machine, read from the registry. */
+export type GpuInfo = {
+  name: string;
+  /** `nvidia`, `amd`, `intel`, or empty when unknown. */
+  vendor: string;
+  vram_gb: number;
+};
 export type Bootstrap = {
   saved: Saved;
   workspace: string;
   tools: ToolsInfo;
   /** repo -> the mirror standing in for it (upstream gone). */
   mirrors: Record<string, string>;
+  gpu: GpuInfo;
   /** What each install looked like last run: badges paint before any probe. */
   states: Record<string, RepoState>;
 };

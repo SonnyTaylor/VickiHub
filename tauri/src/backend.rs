@@ -75,6 +75,140 @@ pub struct RuntimeSpec {
     pub setup: Vec<RecipeStep>,
 }
 
+/// What graphics card this PC actually has.
+///
+/// PortWatch tags each project NVIDIA or AMD, and the launcher could only filter
+/// by those tags - not by the card in the machine. Read from the display class
+/// in the registry: no subprocess, no WMI, no timing out at boot. Virtual
+/// adapters (Parsec, SudoMaker, Meta, "Microsoft Basic Display") sit in the same
+/// class and are skipped, which on a machine with three of them matters.
+#[derive(Clone, Default, Serialize)]
+pub struct GpuInfo {
+    pub name: String,
+    /// `nvidia`, `amd`, `intel` or empty.
+    pub vendor: String,
+    /// Dedicated memory in GB, 0 when the driver does not say.
+    pub vram_gb: f64,
+}
+
+#[cfg(windows)]
+pub fn detect_gpu() -> GpuInfo {
+    use windows_sys::Win32::System::Registry::*;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Reads a value as a string, and as a number when the driver stores one.
+    unsafe fn read_value(hkey: HKEY, name: &str) -> (Option<String>, Option<u64>) {
+        let name = wide(name);
+        let mut kind = 0u32;
+        let mut size = 0u32;
+        // SAFETY: an open key; the first call only asks for the size.
+        let rc = unsafe { RegQueryValueExW(hkey, name.as_ptr(), std::ptr::null(), &mut kind, std::ptr::null_mut(), &mut size) };
+        if rc != 0 || size == 0 || size > 4096 {
+            return (None, None);
+        }
+        let mut buf = vec![0u8; size as usize];
+        // SAFETY: the buffer is at least `size` bytes, as reported above.
+        let rc = unsafe { RegQueryValueExW(hkey, name.as_ptr(), std::ptr::null(), &mut kind, buf.as_mut_ptr(), &mut size) };
+        if rc != 0 {
+            return (None, None);
+        }
+        match kind {
+            REG_SZ | REG_EXPAND_SZ => {
+                let u16s: Vec<u16> = buf
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|c| *c != 0)
+                    .collect();
+                (Some(String::from_utf16_lossy(&u16s)), None)
+            }
+            REG_QWORD => {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&buf[..8.min(buf.len())]);
+                (None, Some(u64::from_le_bytes(b)))
+            }
+            REG_DWORD => {
+                let mut b = [0u8; 4];
+                b.copy_from_slice(&buf[..4.min(buf.len())]);
+                (None, Some(u32::from_le_bytes(b) as u64))
+            }
+            _ => (None, None),
+        }
+    }
+
+    let class = wide(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+    let mut class_key: HKEY = std::ptr::null_mut();
+    // SAFETY: a valid key path; the handle is closed below.
+    let ok = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, class.as_ptr(), 0, KEY_READ, &mut class_key) };
+    if ok != 0 {
+        return GpuInfo::default();
+    }
+
+    let mut best: Option<(u64, String)> = None;
+    for i in 0..32u32 {
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: the buffer and its length are consistent.
+        let rc = unsafe {
+            RegEnumKeyExW(class_key, i, name.as_mut_ptr(), &mut len, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        if rc != 0 {
+            break;
+        }
+        let sub = String::from_utf16_lossy(&name[..len as usize]);
+        if !sub.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let sub_wide = wide(&sub);
+        let mut key: HKEY = std::ptr::null_mut();
+        // SAFETY: a subkey of an open key, closed below.
+        if unsafe { RegOpenKeyExW(class_key, sub_wide.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+            continue;
+        }
+        // SAFETY: `key` is open for the duration of these reads.
+        let (desc, _) = unsafe { read_value(key, "DriverDesc") };
+        // SAFETY: as above.
+        let (_, vram) = unsafe { read_value(key, "HardwareInformation.qwMemorySize") };
+        // SAFETY: our own handle.
+        unsafe { RegCloseKey(key) };
+
+        let Some(desc) = desc else { continue };
+        let lower = desc.to_lowercase();
+        let virtual_card = ["basic display", "remote", "virtual", "parsec", "sudomaker", "meta", "idd"]
+            .iter()
+            .any(|v| lower.contains(v));
+        if virtual_card {
+            continue;
+        }
+        let vram = vram.unwrap_or(0);
+        if best.as_ref().map(|(m, _)| vram > *m).unwrap_or(true) {
+            best = Some((vram, desc));
+        }
+    }
+    // SAFETY: our own handle.
+    unsafe { RegCloseKey(class_key) };
+
+    let Some((vram, name)) = best else { return GpuInfo::default() };
+    let lower = name.to_lowercase();
+    let vendor = if lower.contains("nvidia") {
+        "nvidia"
+    } else if lower.contains("amd") || lower.contains("radeon") || lower.contains("ati ") {
+        "amd"
+    } else if lower.contains("intel") {
+        "intel"
+    } else {
+        ""
+    };
+    GpuInfo { name, vendor: vendor.to_string(), vram_gb: (vram as f64 / 1024.0 / 1024.0 / 1024.0 * 10.0).round() / 10.0 }
+}
+
+#[cfg(not(windows))]
+pub fn detect_gpu() -> GpuInfo {
+    GpuInfo::default()
+}
+
 /// PortWatch ids whose project is listed without a repo (the code went offline)
 /// but which still have a known home, so an install can follow the mirror
 /// instead of the entry being dropped from the list entirely.
@@ -296,6 +430,10 @@ pub struct RepoState {
     /// loading screens, and the worst frame is what a player remembers.
     #[serde(default)]
     pub worst_fps: Option<f64>,
+    /// The median of the run before this one, so a change can be read as a
+    /// change rather than a number in isolation.
+    #[serde(default)]
+    pub prev_fps: Option<f64>,
     /// The recipe this project is built and run by, when it is not the default
     /// VIctory shape: `vickihub.json` or `built-in recipe`.
     #[serde(default)]
@@ -332,6 +470,7 @@ pub struct Bootstrap {
     pub states: HashMap<String, RepoState>,
     /// Repo -> mirror in force, built-in ones merged under the player's own.
     pub mirrors: HashMap<String, String>,
+    pub gpu: GpuInfo,
 }
 
 /// Everything the commands share.
@@ -417,6 +556,7 @@ impl Hub {
                     state.last_played = prev.last_played;
                     state.best_fps = prev.best_fps;
                     state.worst_fps = prev.worst_fps;
+                    state.prev_fps = prev.prev_fps;
                 }
             }
             m.insert(repo.to_string(), state);
@@ -429,6 +569,7 @@ impl Hub {
         {
             let mut m = self.repos.lock().unwrap();
             let e = m.entry(repo.to_string()).or_default();
+            e.prev_fps = e.last_fps;
             e.installed = true;
             e.sessions += 1;
             e.last_exit = Some(exit);
@@ -880,6 +1021,7 @@ pub fn bootstrap(hub: tauri::State<'_, Hub>) -> Bootstrap {
         saved,
         states,
         mirrors,
+        gpu: detect_gpu(),
     }
 }
 

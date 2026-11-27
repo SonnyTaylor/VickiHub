@@ -24,12 +24,14 @@ import {
   type ToolsInfo,
   type ModEntry,
   type PlayedEvent,
+  type GpuInfo,
 } from "@/lib/api";
 
 export default function App() {
   const [saved, setSaved] = useState<Saved | null>(null);
   const [workspace, setWorkspace] = useState("");
   const [mirrors, setMirrors] = useState<Record<string, string>>({});
+  const [gpu, setGpu] = useState<GpuInfo | null>(null);
   const [tools, setTools] = useState<ToolsInfo | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,6 +95,7 @@ export default function App() {
         setWorkspace(b.workspace);
         setTools(b.tools);
         setMirrors(b.mirrors ?? {});
+        setGpu(b.gpu ?? null);
         setSelected(b.saved.selected ?? null);
         setStates(b.states ?? {});
         setFiles(await api.checkFiles(b.saved.game_dir));
@@ -404,6 +407,7 @@ export default function App() {
             onOpenMods={() => setModsOpen(true)}
             onOpenSaves={() => setSavesOpen(true)}
             modCount={saved?.mods.length ?? 0}
+            gpu={gpu}
             onRemoveCustom={removeCustom}
             onInstallTools={installTools}
           />
@@ -472,6 +476,7 @@ export default function App() {
           onMirror={async (repo, mirror) => {
             const b = await api.setMirror(repo, mirror);
             setMirrors(b.mirrors ?? {});
+        setGpu(b.gpu ?? null);
             setSaved(b.saved);
             pushLog(`== mirror for ${repo}: ${mirror || "none"}`);
           }}

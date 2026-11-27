@@ -121,3 +121,26 @@ fn a_session_keeps_the_memory_the_title_reported() {
     assert_eq!(load, 88.0);
     assert!((free - 1838.5).abs() < 1.0, "1882616 KB is about 1838 MB, got {free}");
 }
+
+// ---------------------------------------------------------------- the card
+
+#[test]
+fn gpu_is_detected_and_is_not_a_virtual_adapter() {
+    let g = super::detect_gpu();
+    println!("detected: name={:?} vendor={:?} vram={}GB", g.name, g.vendor, g.vram_gb);
+    if g.name.is_empty() {
+        // A machine with no display adapter in the class key is not a failure;
+        // the launcher simply has nothing to match against.
+        return;
+    }
+    let lower = g.name.to_lowercase();
+    for virtual_card in ["basic display", "parsec", "sudomaker", "remote", "virtual"] {
+        assert!(!lower.contains(virtual_card), "picked a virtual adapter: {}", g.name);
+    }
+    assert!(
+        ["nvidia", "amd", "intel", ""].contains(&g.vendor.as_str()),
+        "unexpected vendor {:?} for {:?}",
+        g.vendor,
+        g.name
+    );
+}
