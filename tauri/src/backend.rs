@@ -212,7 +212,7 @@ pub fn detect_gpu() -> GpuInfo {
 /// PortWatch ids whose project is listed without a repo (the code went offline)
 /// but which still have a known home, so an install can follow the mirror
 /// instead of the entry being dropped from the list entirely.
-const ID_ALIASES: &[(&str, &str)] = &[("cgbj", "codec-d/cool_fox")];
+const ID_ALIASES: &[(&str, &str)] = &[("cgbj", "codec-d/cool_fox"), ("belobug", "Belobug/VIctory-Belobug-AMD")];
 
 /// Recipes for projects whose own instructions do not fit the default shape.
 /// A `vickihub.json` in the repo always wins over these.
@@ -252,6 +252,11 @@ fn expand(text: &str, vars: &[(&str, String)]) -> String {
 /// Anyone can add their own in Settings; theirs wins.
 pub const MIRRORS: &[(&str, &str)] = &[
     ("codec-d/cool_fox", "DoubleGhosty/cool_fox"),
+    // Belobug's repo has gone private or been removed twice now. Dxhiio's copy is
+    // described as a mirror of it and still has the full tree (Cargo.toml,
+    // apps/victory, scripts/play.ps1); like every mirror here it is third-party
+    // code the player chooses to build.
+    ("Belobug/VIctory-Belobug-AMD", "Dxhiio/VIctory-Belobug-AMD"),
 ];
 pub const EXE_NAME: &str = "game_scarlett_master.exe";
 /// What a game folder must hold: the executable, its config and the main archives.
@@ -2574,6 +2579,69 @@ pub fn emit_line(app: &AppHandle, line: String) {
 fn stage(app: &AppHandle, text: &str) {
     emit_line(app, format!("== {text}"));
     let _ = app.emit("stage", text.to_string());
+}
+
+/// What has landed upstream since this build: the commits, newest first.
+///
+/// "A newer version is online" is not enough in a scene where a fork pushes 300
+/// files in an afternoon and one of the commits changes whether the title can
+/// accept keyboard input at all. Fetching is deliberate - this only runs when the
+/// player asks - and the checkout is otherwise left alone.
+#[tauri::command]
+pub fn update_notes(hub: tauri::State<'_, Hub>, project: Project) -> Result<Vec<String>, String> {
+    let saved = hub.saved.lock().unwrap().clone();
+    let dir = repo_dir(&saved, &project.repo);
+    if !dir.join(".git").is_dir() {
+        return Err("this project has no checkout to compare against".into());
+    }
+    let built = std::fs::read_to_string(built_file(&saved, &project.repo))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let branch = saved
+        .branches
+        .get(&project.repo)
+        .cloned()
+        .or_else(|| project.branch.clone())
+        .unwrap_or_else(|| "HEAD".into());
+
+    let mut fetch = tools::git();
+    fetch.args(["fetch", "--depth", "40", "--quiet", "origin", &branch]).current_dir(&dir);
+    crate::hide_window(&mut fetch);
+    let out = fetch.output().map_err(|e| format!("git could not start: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("could not reach GitHub: {}", err.lines().last().unwrap_or("unknown error")));
+    }
+
+    let mut log = tools::git();
+    let range = if built.is_empty() { "FETCH_HEAD".to_string() } else { format!("{built}..FETCH_HEAD") };
+    log.args(["log", "--format=%h %s", "--no-decorate", &range]).current_dir(&dir);
+    crate::hide_window(&mut log);
+    let out = log.output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let notes: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(12)
+        .map(str::to_string)
+        .collect();
+    if notes.is_empty() {
+        return Err("nothing new in that branch".into());
+    }
+    // How much code it is, which says whether to expect a rebuild to matter.
+    let mut stat = tools::git();
+    stat.args(["diff", "--shortstat", &range]).current_dir(&dir);
+    crate::hide_window(&mut stat);
+    if let Ok(o) = stat.output() {
+        let line = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if !line.is_empty() {
+            let mut out = notes.clone();
+            out.push(format!("({line})"));
+            return Ok(out);
+        }
+    }
+    Ok(notes)
 }
 
 /// The frame reports a build prints while it runs: "1.3 fps, 786.4 ms/frame".

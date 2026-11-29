@@ -169,6 +169,7 @@ export const api = {
   play: (project: Project) => invoke<void>("play", { project }),
   uninstall: (project: Project) => invoke<void>("uninstall", { project }),
   deferUpdate: (repo: string, commit: string) => invoke<void>("defer_update", { repo, commit }),
+  updateNotes: (project: Project) => invoke<string[]>("update_notes", { project }),
   installTools: () => invoke<void>("install_tools"),
 };
 

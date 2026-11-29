@@ -62,7 +62,29 @@ export function Sidebar({
   const forMine = (p: Project) =>
     !!mine && p.gpu.some((g) => g.toLowerCase().includes(mine) || (mine === "amd" && /rdna|radeon/i.test(g)));
 
-  const shown = projects.filter((p) => {
+  /**
+   * Best for this machine first.
+   *
+   * PortWatch's order is theirs; it does not know the card in this PC or what a
+   * build actually did here. What a run measured on this PC beats what a project
+   * advertises, a build made for this card beats one made for someone else's, and
+   * PortWatch's own order settles the rest.
+   */
+  const rank = (p: Project, index: number) => {
+    // A build nobody can install is not a candidate, however fast it claims to be
+    // - unless it is already installed here, in which case it still plays.
+    const usable = p.local_exe || !p.no_repo || states[p.repo]?.installed;
+    if (!usable) return -1;
+    const measured = states[p.repo]?.last_fps ?? null;
+    const fps = measured ?? p.fps ?? 0;
+    const suited = forMine(p) ? 1.2 : p.gpu.length === 0 ? 1.05 : 1;
+    const known = measured !== null ? 1 : 0.9; // a number this PC produced counts for more
+    return fps * suited * known;
+  };
+
+  const shown = projects
+    .map((p, index) => ({ p, index }))
+    .filter(({ p }) => {
     const q = query.trim().toLowerCase();
     if (q && !`${p.name} ${p.repo}`.toLowerCase().includes(q)) return false;
     if (filter === "Mine") return forMine(p) || p.gpu.length === 0;
@@ -70,7 +92,9 @@ export function Sidebar({
     if (filter === "AMD") return p.gpu.some((g) => /amd|rdna/i.test(g));
     if (filter === "Verified") return p.verified;
     return true;
-  });
+    })
+    .sort((a, b) => rank(b.p, b.index) - rank(a.p, a.index) || a.index - b.index)
+    .map(({ p }) => p);
 
   async function add() {
     const v = link.trim();

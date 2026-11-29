@@ -51,6 +51,37 @@ export function Detail({
 }) {
   if (!project) return <Empty files={files} onChooseFolder={onChooseFolder} onFindGame={onFindGame} />;
 
+  return <DetailBody project={project} state={state} crashed={crashed} mirror={mirror} busy={busy} files={files} onOpenFolder={onOpenFolder} onUninstall={onUninstall} onDeferUpdate={onDeferUpdate} onChooseFolder={onChooseFolder} onFindGame={onFindGame} />;
+}
+
+function DetailBody({
+  project,
+  state,
+  crashed,
+  mirror,
+  busy,
+  files,
+  onOpenFolder,
+  onUninstall,
+  onDeferUpdate,
+  onChooseFolder,
+  onFindGame,
+}: {
+  project: Project;
+  state?: RepoState;
+  crashed: boolean;
+  mirror?: string | null;
+  busy: boolean;
+  files: FilesCheck | null;
+  onOpenFolder: () => void;
+  onUninstall: () => void;
+  onDeferUpdate: () => void;
+  onChooseFolder: () => void;
+  onFindGame: () => void;
+}) {
+  const [notes, setNotes] = useState<string[] | null>(null);
+  const [notesError, setNotesError] = useState<string | null>(null);
+
   const hasUpdate =
     !!state?.installed && !!state.remote && !!state.built && state.built !== "local" && state.built !== state.remote;
 
@@ -96,7 +127,33 @@ export function Detail({
                 <Badge variant="orange">via mirror</Badge>
               </span>
             )}
-            {project.local_exe && (
+            {notes && notes.length > 0 && (
+          <div className="mt-2 rounded-xl border border-white/[0.07] bg-black/25 px-3.5 py-2.5">
+            <p className="mb-1 text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/70">
+              come in since this build
+            </p>
+            {notes.map((n, i) => (
+              <p
+                key={i}
+                className={
+                  n.startsWith("(")
+                    ? "mt-1 font-mono text-[10.5px] text-muted-foreground/60"
+                    : "truncate font-mono text-[11px] text-neon-orange/90"
+                }
+                title={n}
+              >
+                {n}
+              </p>
+            ))}
+          </div>
+        )}
+        {notesError && (
+          <p className="mt-2 rounded-lg border border-neon-red/25 bg-neon-red/10 px-3 py-1.5 text-[11.5px] text-neon-red">
+            {notesError}
+          </p>
+        )}
+
+        {project.local_exe && (
               <Badge variant="verified">
                 <HardDrive className="h-2.5 w-2.5" /> local build
               </Badge>
@@ -171,11 +228,52 @@ export function Detail({
               size="sm"
               variant="ghost"
               className="ml-auto h-7 text-[11.5px] text-neon-orange/80 hover:text-neon-orange"
+              onClick={async () => {
+                setNotesError(null);
+                try {
+                  setNotes(await api.updateNotes(project));
+                } catch (e) {
+                  setNotesError(String(e));
+                }
+              }}
+            >
+              What changed?
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 text-[11.5px] text-neon-orange/80 hover:text-neon-orange"
               onClick={onDeferUpdate}
             >
               Later
             </Button>
           </div>
+        )}
+
+        {notes && notes.length > 0 && (
+          <div className="mt-2 rounded-xl border border-white/[0.07] bg-black/25 px-3.5 py-2.5">
+            <p className="mb-1 text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/70">
+              come in since this build
+            </p>
+            {notes.map((n, i) => (
+              <p
+                key={i}
+                className={
+                  n.startsWith("(")
+                    ? "mt-1 font-mono text-[10.5px] text-muted-foreground/60"
+                    : "truncate font-mono text-[11px] text-neon-orange/90"
+                }
+                title={n}
+              >
+                {n}
+              </p>
+            ))}
+          </div>
+        )}
+        {notesError && (
+          <p className="mt-2 rounded-lg border border-neon-red/25 bg-neon-red/10 px-3 py-1.5 text-[11.5px] text-neon-red">
+            {notesError}
+          </p>
         )}
 
         {project.local_exe && (

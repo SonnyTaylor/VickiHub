@@ -77,6 +77,7 @@ fn main() {
             play,
             uninstall,
             defer_update,
+            update_notes,
             install_tools,
         ])
         .run(tauri::generate_context!())
