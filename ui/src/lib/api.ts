@@ -15,6 +15,8 @@ export type Project = {
   local_exe: string | null;
   /** PortWatch lists it, but the code is offline: nothing to clone. */
   no_repo: boolean;
+  /** PortWatch's own words on why it is unavailable, when it is. */
+  note: string | null;
 };
 
 /** What is kept between runs. Mirrors `backend::Saved`. */

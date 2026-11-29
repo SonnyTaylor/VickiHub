@@ -218,6 +218,13 @@ function DetailBody({
           </div>
         )}
 
+        {project.note && (
+          <div className="mt-3 rounded-xl border border-neon-red/25 bg-neon-red/[0.06] px-3.5 py-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-neon-red/80">unavailable</p>
+            <p className="mt-1 text-[12px] leading-relaxed text-neon-red/90">{project.note}</p>
+          </div>
+        )}
+
         {state?.installed && <BuildsBlock project={project} state={state} crashed={crashed} />}
 
         {hasUpdate && (

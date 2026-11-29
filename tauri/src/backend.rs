@@ -212,7 +212,11 @@ pub fn detect_gpu() -> GpuInfo {
 /// PortWatch ids whose project is listed without a repo (the code went offline)
 /// but which still have a known home, so an install can follow the mirror
 /// instead of the entry being dropped from the list entirely.
-const ID_ALIASES: &[(&str, &str)] = &[("cgbj", "codec-d/cool_fox"), ("belobug", "Belobug/VIctory-Belobug-AMD")];
+// Deliberately NOT belobug: PortWatch reports that GitHub removed that repo *and
+// the account* for a Terms of Service violation on 27 Nov. Pointing a launcher at
+// a mirror of it would be routing around a takedown the platform made. A repo
+// that merely vanished (codec-d) is a different thing and is mirrored above.
+const ID_ALIASES: &[(&str, &str)] = &[("cgbj", "codec-d/cool_fox")];
 
 /// Recipes for projects whose own instructions do not fit the default shape.
 /// A `vickihub.json` in the repo always wins over these.
@@ -252,11 +256,6 @@ fn expand(text: &str, vars: &[(&str, String)]) -> String {
 /// Anyone can add their own in Settings; theirs wins.
 pub const MIRRORS: &[(&str, &str)] = &[
     ("codec-d/cool_fox", "DoubleGhosty/cool_fox"),
-    // Belobug's repo has gone private or been removed twice now. Dxhiio's copy is
-    // described as a mirror of it and still has the full tree (Cargo.toml,
-    // apps/victory, scripts/play.ps1); like every mirror here it is third-party
-    // code the player chooses to build.
-    ("Belobug/VIctory-Belobug-AMD", "Dxhiio/VIctory-Belobug-AMD"),
 ];
 pub const EXE_NAME: &str = "game_scarlett_master.exe";
 /// What a game folder must hold: the executable, its config and the main archives.
@@ -294,6 +293,11 @@ pub struct Project {
     /// playable only if a build of it is already on this PC.
     #[serde(default)]
     pub no_repo: bool,
+    /// Why it has no repo, in PortWatch's words - "removed by GitHub for a Terms
+    /// of Service violation" is a different situation from "went private", and a
+    /// player deciding what to run deserves the difference.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// What is kept between runs.
@@ -973,6 +977,7 @@ fn fetch_portwatch() -> Result<Vec<Project>, String> {
                 return None;
             }
             Some(Project {
+                note: e["nuked"]["note"].as_str().map(|s| clean_text(s)),
                 name: clean_text(e["name"].as_str().unwrap_or(&repo)),
                 branch: e["branch"].as_str().map(str::to_string),
                 gpu: e["gpu"]
@@ -1010,6 +1015,7 @@ fn fetch_portwatch() -> Result<Vec<Project>, String> {
             custom: false,
             local_exe: None,
             no_repo: false,
+            note: None,
         });
     }
 
@@ -1086,6 +1092,7 @@ pub fn add_custom(hub: tauri::State<'_, Hub>, link: String) -> Result<Project, S
         custom: true,
         local_exe: None,
         no_repo: false,
+        note: None,
     };
     saved.custom.push(p.clone());
     saved.selected = Some(repo);
@@ -1145,6 +1152,7 @@ pub fn add_local_exe(hub: tauri::State<'_, Hub>, path: String) -> Result<Project
         custom: true,
         local_exe: Some(exe.display().to_string()),
         no_repo: false,
+        note: None,
     };
     let mut saved = hub.saved.lock().unwrap();
     saved.custom.retain(|c| c.repo != repo);
@@ -1250,6 +1258,7 @@ fn local_project(exe: &Path) -> Project {
     Project {
         name,
         repo: format!("local/{}", local_key(exe)),
+        note: None,
         branch: None,
         gpu: Vec::new(),
         fps: None,

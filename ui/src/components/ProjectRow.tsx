@@ -110,7 +110,7 @@ export function ProjectRow({
           </Badge>
         )}
         {project.no_repo && (
-          <span title="PortWatch lists this build, but its code is offline — nothing to clone">
+          <span title={project.note ?? "PortWatch lists this build, but its code is offline — nothing to clone"}>
             <Badge variant="outline">no repo</Badge>
           </span>
         )}
