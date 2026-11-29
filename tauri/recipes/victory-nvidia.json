@@ -1,0 +1,25 @@
+{
+  "name": "VIctory-NVIDIA",
+  "build": {
+    "steps": [
+      {
+        "name": "Build the NVIDIA-tuned runtime",
+        "run": "cargo build --release --locked -p victory"
+      },
+      {
+        "name": "NVIDIA Streamline files for DLSS",
+        "run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\get-nvidia-sdks.ps1",
+        "skip_if": "nvidia-sdk\\Streamline\\bin\\x64"
+      }
+    ]
+  },
+  "runtime": {
+    "exe": "target\\release\\victory.exe",
+    "args": ["run", "${GAME_EXE}", "--execute", "--console", "${CONSOLE}"],
+    "env": {
+      "VICTORY_DLSS": "1",
+      "VICTORY_DLSS_MODE": "quality",
+      "VICTORY_STREAMLINE_DIR": "${REPO_DIR}\\nvidia-sdk\\Streamline\\bin\\x64"
+    }
+  }
+}

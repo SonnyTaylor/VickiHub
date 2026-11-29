@@ -216,10 +216,10 @@ const ID_ALIASES: &[(&str, &str)] = &[("cgbj", "codec-d/cool_fox")];
 
 /// Recipes for projects whose own instructions do not fit the default shape.
 /// A `vickihub.json` in the repo always wins over these.
-const KNOWN_RECIPES: &[(&str, &str)] = &[(
-    "ZigZagBoi1/ScarlettPort",
-    include_str!("../recipes/scarlettport.json"),
-)];
+const KNOWN_RECIPES: &[(&str, &str)] = &[
+    ("ZigZagBoi1/ScarlettPort", include_str!("../recipes/scarlettport.json")),
+    ("trustno1-coder/VIctory-NVIDIA", include_str!("../recipes/victory-nvidia.json")),
+];
 
 /// The manifest in force for a repo, and where it came from.
 pub fn manifest_for(saved: &Saved, repo: &str) -> Option<(Manifest, String)> {
@@ -2354,6 +2354,7 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         ("REPO_DIR", repo_dir(saved, &p.repo).display().to_string()),
         ("CACHE_DIR", ws.join("cache").join(slug(&p.repo)).display().to_string()),
         ("DATA_DIR", data_dir(saved, &p.repo).display().to_string()),
+        ("CONSOLE", if saved.series_s { "series-s" } else { "series-x" }.to_string()),
     ];
 
     // One-time steps a recipe asks for before the first run (a shader precompile).

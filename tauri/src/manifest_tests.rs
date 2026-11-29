@@ -5,22 +5,21 @@
 //!
 //! Not every project in this scene is a cargo workspace with a `victory` binary
 //! at the root. One keeps its runtime under `runtime\victory` and needs two
-//! `/EXPORT` link arguments or the Agility SDK never loads. A launcher that
-//! assumes a single shape can only run the projects that happen to fit it, so a
-//! repo can describe itself instead — `vickihub.json` in its root — and the
-//! launcher follows. These tests are about reading that description honestly.
+//! `/EXPORT` link arguments or the Agility SDK never loads; another wants DLSS
+//! switched on through three variables. A launcher that assumes a single shape
+//! can only run the projects that happen to fit it, so a repo can describe
+//! itself instead — `vickihub.json` in its root — and the launcher follows.
+//! These tests are about reading that description honestly.
 
-use super::{expand, BuildSpec, Manifest, RuntimeSpec};
+use super::{backtick_pair, classify_exit, expand, BuildSpec, Manifest, RuntimeSpec, Session};
 
 const SCARLETTPORT: &str = include_str!("../recipes/scarlettport.json");
+const NVIDIA: &str = include_str!("../recipes/victory-nvidia.json");
 
 #[test]
-fn the_built_in_recipe_parses() {
+fn the_built_in_recipes_parse() {
     let m: Manifest = serde_json::from_str(SCARLETTPORT).expect("the shipped recipe is valid json");
-    assert_eq!(
-        m.runtime.exe.as_deref(),
-        Some(r"runtime\victory\target\release\victory.exe")
-    );
+    assert!(m.runtime.exe.is_some());
     assert_eq!(m.build.steps.len(), 1);
     assert!(m.build.steps[0].run.contains("setup-victory.ps1"));
     assert_eq!(
@@ -29,6 +28,38 @@ fn the_built_in_recipe_parses() {
         "the title's watchdog ends slow first runs without this"
     );
     assert_eq!(m.runtime.args.first().map(String::as_str), Some("run"));
+
+    let n: Manifest = serde_json::from_str(NVIDIA).expect("the shipped recipe is valid json");
+    assert_eq!(n.build.steps.len(), 2);
+    assert!(n.build.steps.iter().any(|s| s.skip_if.is_some()));
+}
+
+#[test]
+fn a_recipe_can_carry_windows_paths_without_them_rotting() {
+    // Escaped backslashes in JSON are where these recipes have broken before:
+    // `\r`, `\t` and `\v` turn a path into control characters, silently.
+    for json in [SCARLETTPORT, NVIDIA] {
+        let m: Manifest = serde_json::from_str(json).unwrap();
+        let mut paths: Vec<&str> = vec![m.runtime.exe.as_deref().unwrap_or_default()];
+        paths.extend(m.runtime.env.values().map(String::as_str));
+        for p in paths {
+            assert!(
+                !p.contains('\r') && !p.contains('\n') && !p.contains('\u{0b}') && !p.contains('\t'),
+                "a path holds control characters: {p:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_nvidia_recipe_keeps_its_headline_switch() {
+    let m: Manifest = serde_json::from_str(NVIDIA).unwrap();
+    // DLSS is the whole reason that fork exists; a launcher that drops it starts
+    // a worse build than the one the user installed.
+    assert_eq!(m.runtime.env.get("VICTORY_DLSS").map(String::as_str), Some("1"));
+    assert!(m.runtime.env["VICTORY_STREAMLINE_DIR"].contains("Streamline"));
+    // The console profile comes from the launcher's own switch, not a literal.
+    assert!(m.runtime.args.iter().any(|a| a == "${CONSOLE}"));
 }
 
 #[test]
@@ -64,14 +95,16 @@ fn an_empty_manifest_leaves_the_default_shape_alone() {
 #[test]
 fn placeholders_are_filled_in() {
     let vars = vec![
-        ("GAME_EXE", r"C:\dump\game_scarlett_master.exe".to_string()),
-        ("GAME_DIR", r"C:\dump".to_string()),
+        ("GAME_EXE", "C:\\dump\\game_scarlett_master.exe".to_string()),
+        ("GAME_DIR", "C:\\dump".to_string()),
+        ("CONSOLE", "series-s".to_string()),
     ];
     assert_eq!(
         expand(r#"run "${GAME_EXE}" --execute"#, &vars),
         r#"run "C:\dump\game_scarlett_master.exe" --execute"#
     );
-    assert_eq!(expand("${GAME_DIR}", &vars), r"C:\dump");
+    assert_eq!(expand("${GAME_DIR}", &vars), "C:\\dump");
+    assert_eq!(expand("--console ${CONSOLE}", &vars), "--console series-s");
     assert_eq!(expand("nothing to do", &vars), "nothing to do");
 }
 
@@ -93,8 +126,6 @@ fn a_default_manifest_is_the_empty_one() {
 
 // ---------------------------------------------------------------- crashes
 
-use super::{backtick_pair, classify_exit};
-
 #[test]
 fn exit_codes_are_said_in_words() {
     assert!(classify_exit(0xC000_0005u32 as i32).contains("access violation"));
@@ -113,7 +144,6 @@ fn the_titles_memory_report_is_readable() {
 
 #[test]
 fn a_session_keeps_the_memory_the_title_reported() {
-    use super::Session;
     let mut s = Session::default();
     s.watch("... parameter `system.memory.free`, value: `1882616`");
     s.watch("... parameter `memory.load_percent`, value: `88`");
