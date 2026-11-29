@@ -347,6 +347,10 @@ pub struct Saved {
     /// Mirrors the player added, by the repo they stand in for.
     #[serde(default)]
     pub mirrors: HashMap<String, String>,
+    /// Stop a title at the edge of memory exhaustion, instead of letting the
+    /// desktop stop responding. Costs the run; saves the session.
+    #[serde(default = "default_true")]
+    pub memory_guard: bool,
     /// Ask for the title's own upscaler (FSR). Its pipeline state is AMD-shaped:
     /// on other cards every FSR4 pass fails to deserialize and falls back, and
     /// that is the last thing in the log before this title stops on some builds.
@@ -2465,17 +2469,52 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
         }
     }
     let fullscreen = saved.fullscreen;
+
+    // What is left before the title starts. These builds ask for 30-46 GB of
+    // commit; a machine that cannot offer it will thrash and then freeze, and a
+    // number in the log is the cheapest warning there is.
+    let mem = memory_now();
+    if mem.total_commit > 0 {
+        let gb = |b: u64| b as f64 / 1024.0 / 1024.0 / 1024.0;
+        emit_line(
+            app,
+            format!(
+                "memory before the run: {:.1} GB of {:.1} GB commit free, {:.1} GB of {:.1} GB RAM free (these builds ask for 30-46 GB of commit)",
+                gb(mem.avail_commit),
+                gb(mem.total_commit),
+                gb(mem.avail_phys),
+                gb(mem.total_phys)
+            ),
+        );
+        if mem.avail_commit < 32 * 1024 * 1024 * 1024 {
+            emit_line(
+                app,
+                "this machine has less commit than the build usually wants; expect swapping, and consider the 8 GB graphics switches".to_string(),
+            );
+        }
+    }
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stop_flag, killed_flag) = (stop.clone(), killed.clone());
+    let guard_on = saved.memory_guard;
+    let app_for_guard = app.clone();
     let session = Arc::new(Mutex::new(Session::default()));
     let code = run_cmd_code(
         app,
         &mut c,
-        |pid| {
+        move |pid| {
             if fullscreen {
                 crate::fullscreen::keep_borderless(pid);
+            }
+            if guard_on {
+                guard_memory(app_for_guard, pid, stop_flag, killed_flag);
             }
         },
         Some(session.clone()),
     )?;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let was_guarded = killed.load(std::sync::atomic::Ordering::Relaxed);
 
     let (summary, memory) = {
         let s = session.lock().unwrap();
@@ -2500,6 +2539,13 @@ fn do_play(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String> {
             "samples": session.lock().unwrap().samples.len(),
         }),
     );
+    if was_guarded {
+        emit_line(
+            app,
+            "the title was stopped on purpose: Windows was about to run out of commit and freeze".to_string(),
+        );
+        return Err("stopped to keep Windows alive — the machine was out of memory (see the log for the figures)".into());
+    }
     if code != 0 {
         let why = classify_exit(code);
         emit_line(app, format!("the title stopped: {why}"));
@@ -2709,6 +2755,71 @@ impl Session {
     }
 }
 
+/// What the machine can still give, in bytes of commit and of RAM.
+#[derive(Clone, Copy, Default)]
+pub struct Memory {
+    pub total_commit: u64,
+    pub avail_commit: u64,
+    pub total_phys: u64,
+    pub avail_phys: u64,
+}
+
+#[cfg(windows)]
+pub fn memory_now() -> Memory {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut s = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: a correctly sized struct with the length it expects.
+    if unsafe { GlobalMemoryStatusEx(&mut s) } == 0 {
+        return Memory::default();
+    }
+    Memory {
+        total_commit: s.ullTotalPageFile,
+        avail_commit: s.ullAvailPageFile,
+        total_phys: s.ullTotalPhys,
+        avail_phys: s.ullAvailPhys,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn memory_now() -> Memory {
+    Memory::default()
+}
+
+/// The point at which Windows itself starts to seize up: commit nearly gone, or
+/// no physical memory left at all while the pagefile thrashes.
+///
+/// These titles ask for 30-46 GB of private memory. On a 16 GB machine with a
+/// ~23 GB pagefile the commit limit is around 39 GB, and once it is reached the
+/// whole desktop stops responding — not just the game. Killing the game at this
+/// line costs a run; not killing it costs the session and a hard power cycle.
+pub fn memory_critical(m: Memory) -> Option<String> {
+    const LOW_COMMIT: u64 = 1_500 * 1024 * 1024;
+    const LOW_PHYS: u64 = 250 * 1024 * 1024;
+    if m.total_commit == 0 {
+        return None;
+    }
+    let gb = |b: u64| b as f64 / 1024.0 / 1024.0 / 1024.0;
+    if m.avail_commit < LOW_COMMIT {
+        return Some(format!(
+            "commit almost gone: {:.1} GB of {:.1} GB left, of {:.1} GB in all",
+            gb(m.avail_commit),
+            gb(m.avail_phys),
+            gb(m.total_commit)
+        ));
+    }
+    if m.avail_phys < LOW_PHYS && m.avail_commit < 4 * 1024 * 1024 * 1024 {
+        return Some(format!(
+            "physical memory exhausted ({:.0} MB free) with commit down to {:.1} GB",
+            m.avail_phys as f64 / 1024.0 / 1024.0,
+            gb(m.avail_commit)
+        ));
+    }
+    None
+}
+
 /// Windows exception codes, said in words. A launcher that reports
 /// "-1073741819" has told the player nothing.
 pub fn classify_exit(code: i32) -> String {
@@ -2784,6 +2895,40 @@ fn strip_ansi(s: &str) -> String {
     }
     out
 }
+
+/// Watches the machine while a title runs and stops it at the edge, so that the
+/// failure is "the game closed" instead of "the desktop stopped responding and I
+/// held the power button".
+#[cfg(windows)]
+fn guard_memory(app: AppHandle, pid: u32, stop: Arc<std::sync::atomic::AtomicBool>, killed: Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(why) = memory_critical(memory_now()) {
+                emit_line(&app, format!("stopping the title before Windows does: {why}"));
+                // SAFETY: opening and terminating a process we started.
+                unsafe {
+                    let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                    if !h.is_null() {
+                        TerminateProcess(h, 1);
+                        windows_sys::Win32::Foundation::CloseHandle(h);
+                    }
+                }
+                killed.store(true, Ordering::Relaxed);
+                stop.store(true, Ordering::Relaxed);
+                return;
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn guard_memory(_: AppHandle, _: u32, _: Arc<std::sync::atomic::AtomicBool>, _: Arc<std::sync::atomic::AtomicBool>) {}
 
 /// Runs `c`, its output lines to the page's log.
 fn run_cmd(app: &AppHandle, c: &mut Proc) -> Result<(), String> {

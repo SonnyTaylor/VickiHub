@@ -118,6 +118,12 @@ export function SettingsDialog({
             onChange={(v) => set("fullscreen", v)}
           />
           <Toggle
+            label="Stop a title before Windows freezes"
+            hint="These builds ask for 30-46 GB of memory. At the edge of it the whole desktop stops responding; this closes the game first, so you lose the run and not the session."
+            checked={draft.memory_guard}
+            onChange={(v) => set("memory_guard", v)}
+          />
+          <Toggle
             label="The title's own upscaler (FSR)"
             hint="Its pipeline state is AMD-shaped. If a run ends badly right after 'FSR4 ... falling back', turn this off and try again."
             checked={draft.own_upscaler}

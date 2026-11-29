@@ -174,3 +174,49 @@ fn gpu_is_detected_and_is_not_a_virtual_adapter() {
         g.name
     );
 }
+
+// ---------------------------------------------------------------- the freeze
+
+use super::{memory_critical, Memory};
+
+const GB: u64 = 1024 * 1024 * 1024;
+
+fn mem(avail_commit: u64, avail_phys: u64) -> Memory {
+    Memory {
+        total_commit: 38 * GB,
+        avail_commit,
+        total_phys: 16 * GB,
+        avail_phys,
+    }
+}
+
+#[test]
+fn a_healthy_machine_is_left_alone() {
+    assert!(memory_critical(mem(26 * GB, 5 * GB)).is_none());
+    assert!(memory_critical(mem(8 * GB, 1 * GB)).is_none());
+}
+
+#[test]
+fn nearly_no_commit_is_the_red_line() {
+    // This is the state that froze the desktop on a 16 GB machine with a 23 GB
+    // pagefile: the commit limit was reached and Windows stopped responding.
+    let why = memory_critical(mem(900 * 1024 * 1024, 300 * 1024 * 1024)).expect("should stop the title");
+    assert!(why.contains("commit"), "{why}");
+}
+
+#[test]
+fn no_ram_and_little_commit_also_stops_it() {
+    let why = memory_critical(mem(2 * GB, 100 * 1024 * 1024)).expect("should stop the title");
+    assert!(why.contains("physical"), "{why}");
+}
+
+#[test]
+fn no_ram_but_plenty_of_commit_is_left_to_the_pagefile() {
+    // Swapping is slow, not fatal; killing a run for it would be a lie.
+    assert!(memory_critical(mem(20 * GB, 100 * 1024 * 1024)).is_none());
+}
+
+#[test]
+fn a_failed_reading_never_kills_a_game() {
+    assert!(memory_critical(Memory::default()).is_none());
+}

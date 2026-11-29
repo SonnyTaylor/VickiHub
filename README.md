@@ -106,6 +106,30 @@ folder, offers **Pad** in the action bar to press A/B/d-pad/Menu live while the
 game runs, and a Settings switch that presses A every two seconds for the first
 two minutes so the menus walk themselves.
 
+## Memory: the wall that is not the launcher's to remove
+
+Every build near the top of PortWatch was measured on a **64 GB** machine, and
+one of them reports using ~30 GB of RAM plus 12 GB of VRAM at its 22 fps. A title
+that asks for 30-46 GB of private memory cannot be fitted into 16 GB of RAM and
+a 23 GB pagefile: Windows spends the pagefile faster than the disk can feed it,
+the commit limit is reached, and the *desktop* stops responding — not just the
+game.
+
+VickiHub cannot make that fit. What it does:
+
+- **Before the run**, it logs what the machine can offer: commit free of total,
+  RAM free of total, and a warning when the commit limit is below what these
+  builds usually ask for.
+- **During the run**, a guard reads `GlobalMemoryStatusEx` every 1.5 s and
+  terminates the title at 1.5 GB of free commit (or no free RAM with little
+  commit left), with a line in the log saying why. Losing a run beats losing the
+  session. Turn it off in Settings → *Stop a title before Windows freezes*.
+- It reports the stop as deliberate, not as a crash, so the run history and the
+  rollback offer are not polluted by it.
+
+The real fix is more RAM, or a build whose working set is smaller — PortWatch's
+candidate list is the place to look for one.
+
 ## Saves
 
 Saves are the only thing here that cannot be re-downloaded, and every launcher
