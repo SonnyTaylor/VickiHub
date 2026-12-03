@@ -57,6 +57,10 @@ pub struct RecipeStep {
     /// Skip the step when this path (relative to the repo) already exists.
     #[serde(default, alias = "skipIf")]
     pub skip_if: Option<String>,
+    /// A step whose failure does not stop the build. Downloading DLSS files is
+    /// worth trying and not worth refusing to install over.
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -239,6 +243,29 @@ pub fn manifest_for(saved: &Saved, repo: &str) -> Option<(Manifest, String)> {
         .find(|(r, _)| *r == repo)
         .and_then(|(_, json)| serde_json::from_str::<Manifest>(json).ok())
         .map(|m| (m, "built-in recipe".to_string()))
+}
+
+/// A `PSModulePath` that PowerShell can actually load its own modules from.
+///
+/// This machine's path includes a Store install of PowerShell 7
+/// (`...\WindowsApps\Microsoft.PowerShellPreview_...\Modules`), and 5.1's
+/// Microsoft.PowerShell.Security then fails with duplicated type data - which
+/// breaks `Get-AuthenticodeSignature` for every script on the box, including the
+/// ones these projects ship to verify downloaded DLLs. Entries that belong to
+/// another PowerShell major version are dropped; the rest is left alone.
+fn clean_ps_module_path() -> Option<String> {
+    let current = std::env::var_os("PSModulePath")?;
+    let kept: Vec<PathBuf> = std::env::split_paths(&current)
+        .filter(|p| {
+            let s = p.to_string_lossy().to_lowercase();
+            let is_other_major = s.contains("windowsapps") || s.contains("powershellpreview") || s.contains("powershell/7") || s.contains("powershell\\7");
+            !is_other_major
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    std::env::join_paths(kept).ok().map(|p| p.to_string_lossy().to_string())
 }
 
 /// `${GAME_EXE}` and friends, filled in.
@@ -1763,6 +1790,9 @@ pub fn run_mod_step(app: AppHandle, hub: tauri::State<'_, Hub>, repo: String, st
         c.current_dir(&info.dir);
         c.env("VICKIHUB_GAME_DIR", &saved.game_dir);
         c.env("VICKIHUB_MOD_DIR", &info.dir);
+        if let Some(ps) = clean_ps_module_path() {
+            c.env("PSModulePath", ps);
+        }
         let r = run_cmd(&app2, &mut c);
         end(&hub, &app2, &entry.repo, if r.is_ok() { "Step finished".into() } else { "Step failed".into() }, r);
     });
@@ -2272,8 +2302,16 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
                 });
                 c.env("VICKIHUB_GAME_DIR", &saved.game_dir);
                 c.env("VICKIHUB_REPO_DIR", &dir);
-                run_cmd(app, &mut c)?;
-                emit_line(app, format!("   {} finished", step.name));
+                if let Some(ps) = clean_ps_module_path() {
+                    c.env("PSModulePath", ps);
+                }
+                match run_cmd(app, &mut c) {
+                    Ok(()) => emit_line(app, format!("   {} finished", step.name)),
+                    Err(e) if step.optional => {
+                        emit_line(app, format!("   {} failed, carrying on: {e}", step.name));
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             let mut c = tools::git();
             c.args(["rev-parse", "HEAD"]).current_dir(&dir);

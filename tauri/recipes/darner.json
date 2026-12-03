@@ -9,7 +9,8 @@
       {
         "name": "NVIDIA Streamline files for DLSS",
         "run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\get-nvidia-sdks.ps1",
-        "skip_if": "nvidia-sdk\\Streamline\\bin\\x64"
+        "skip_if": "nvidia-sdk\\Streamline\\bin\\x64\\nvngx_dlss.dll",
+        "optional": true
       }
     ]
   },
