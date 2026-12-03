@@ -173,7 +173,7 @@ export function Sidebar({
             value={link}
             onChange={(e) => setLink(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && add()}
-            placeholder="github.com/owner/name"
+            placeholder="any git host / owner / name"
             className="h-9 font-mono text-[12px]"
           />
           <Button variant="secondary" size="sm" className="h-9 shrink-0 px-3" onClick={add}>

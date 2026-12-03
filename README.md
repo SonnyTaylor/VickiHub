@@ -172,8 +172,10 @@ you can swap between stock and modded without touching the dump itself.
 Both front ends:
 
 - **Projects from PortWatch:** the public list, live, with reported frame rate, the GPUs they were made for, and whether PortWatch verified them.
-- **Custom repo links:** any GitHub repo, by link. **Local builds:** a `victory.exe` already on your PC can be added and launched without cloning or compiling anything.
-- **Projects that describe themselves.** Not every project is a cargo workspace with a `victory` binary at its root. A repo can ship a `vickihub.json` saying how it builds (`steps`: commands, working directories, skip-if markers) and how it runs (`exe`, `args` with `${GAME_EXE}`/`${GAME_DIR}`, `env`, one-time `setup` steps). [ScarlettPort](https://github.com/ZigZagBoi1/ScarlettPort) is the worked example — its runtime lives under `runtimeictory`, needs two `/EXPORT` link arguments and the Agility SDK, and sets `VICTORY_NO_WATCHDOG=1` so slow first runs are not killed; the launcher ships that recipe and follows it. Repos without one build the plain VIctory way, as before.
+- **Custom repo links: any git host, not just GitHub.** `owner/name` stays GitHub; a link whose first segment carries a dot keeps its host, so
+  `https://codefloe.com/TrustNo1/Darner` is cloned, updated and probed like
+  anything else. **Local builds:** a `victory.exe` already on your PC can be added and launched without cloning or compiling anything.
+- **Projects that describe themselves.** Not every project is a cargo workspace with a `victory` binary at its root. A repo can ship a `vickihub.json` saying how it builds (`steps`: commands, working directories, skip-if markers) and how it runs (`exe`, `args` with `${GAME_EXE}`/`${GAME_DIR}`, `env`, one-time `setup` steps). Darner (below) and [ScarlettPort](https://github.com/ZigZagBoi1/ScarlettPort) are the worked examples — its runtime lives under `runtimeictory`, needs two `/EXPORT` link arguments and the Agility SDK, and sets `VICTORY_NO_WATCHDOG=1` so slow first runs are not killed; the launcher ships that recipe and follows it. Repos without one build the plain VIctory way, as before.
 - **Ordered for you, not for a website.** What a run on this PC measured beats
   what a project advertises; a build made for your card carries a bonus; a build
   with no repo sinks to the bottom until it is installed, because it cannot be.
@@ -236,6 +238,10 @@ GPL-3.0-or-later, as upstream. See [LICENSE](LICENSE).
 
 - **Mandyhub** by **Zettrox** — the launcher, its design and this project's foundation.
 - Project list from [PortWatch](https://portwatch-vi.xyz).
+- **Darner** (`codefloe.com/TrustNo1/Darner`) — the same lineage under its own
+  emulator name, with its own `DARNER_*` switches and its own data folder; the
+  shipped recipe maps `DARNER_DATA_DIR`/`DARNER_CACHE_DIR` onto the launcher's
+  shared saves and cache so progress still follows you between builds.
 - [DoubleGhosty/cool_fox](https://github.com/DoubleGhosty/cool_fox) — the mirror that keeps `codec-d/cool_fox` installable now that its upstream is gone.
 - [ScarlettPort](https://github.com/ZigZagBoi1/ScarlettPort) by ZigZagBoi1 — the project whose build shape forced `vickihub.json` into existence.
 - **VIctory** by Marvisak and its contributors — the compatibility layer these projects are built on.

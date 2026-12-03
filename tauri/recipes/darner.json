@@ -1,0 +1,27 @@
+{
+  "name": "Darner",
+  "build": {
+    "steps": [
+      {
+        "name": "Build Darner",
+        "run": "cargo build --release --locked -p darner"
+      },
+      {
+        "name": "NVIDIA Streamline files for DLSS",
+        "run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\get-nvidia-sdks.ps1",
+        "skip_if": "nvidia-sdk\\Streamline\\bin\\x64"
+      }
+    ]
+  },
+  "runtime": {
+    "exe": "target\\release\\darner.exe",
+    "args": ["run", "${GAME_EXE}", "--execute", "--console", "${CONSOLE}"],
+    "env": {
+      "DARNER_DATA_DIR": "${DATA_DIR}",
+      "DARNER_CACHE_DIR": "${CACHE_DIR}",
+      "DARNER_DLSS": "1",
+      "DARNER_DLSS_MODE": "quality",
+      "DARNER_STREAMLINE_DIR": "${REPO_DIR}\\nvidia-sdk\\Streamline\\bin\\x64"
+    }
+  }
+}

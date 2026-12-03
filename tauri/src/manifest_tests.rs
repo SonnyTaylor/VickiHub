@@ -220,3 +220,45 @@ fn no_ram_but_plenty_of_commit_is_left_to_the_pagefile() {
 fn a_failed_reading_never_kills_a_game() {
     assert!(memory_critical(Memory::default()).is_none());
 }
+
+// ---------------------------------------------------------------- other hosts
+
+use super::{parse_repo, url_for};
+
+#[test]
+fn github_stays_bare_and_other_hosts_carry_their_own() {
+    // What PortWatch and every mirror in this file use.
+    assert_eq!(parse_repo("codec-d/cool_fox").as_deref(), Some("codec-d/cool_fox"));
+    assert_eq!(url_for("codec-d/cool_fox"), "https://github.com/codec-d/cool_fox.git");
+    // A link to anywhere else keeps its host, and the URL comes back intact.
+    let repo = parse_repo("https://codefloe.com/TrustNo1/Darner").unwrap();
+    assert_eq!(repo, "codefloe.com/TrustNo1/Darner");
+    assert_eq!(url_for(&repo), "https://codefloe.com/TrustNo1/Darner.git");
+    // Trailing slash and .git are tolerated, as people paste them.
+    assert_eq!(
+        parse_repo("https://codefloe.com/TrustNo1/Darner.git/").as_deref(),
+        Some("codefloe.com/TrustNo1/Darner")
+    );
+}
+
+#[test]
+fn nonsense_is_refused_rather_than_cloned() {
+    assert!(parse_repo("not a link").is_none());
+    assert!(parse_repo("").is_none());
+    assert!(parse_repo("https://github.com/").is_none());
+}
+
+#[test]
+fn the_darner_recipe_renames_what_the_victory_recipe_assumed() {
+    let m: Manifest = serde_json::from_str(include_str!("../recipes/darner.json")).unwrap();
+    let exe = m.runtime.exe.as_deref().unwrap_or_default();
+    assert!(exe.ends_with("darner.exe"), "exe is {exe:?}");
+    assert!(m.build.steps.iter().any(|s| s.run.contains("-p darner")));
+    // Darner prefixes its switches DARNER_, and it reads its own data dir - the
+    // launcher's shared saves only work if it is told, so a recipe that forgot
+    // this would silently strand a player's progress in another folder.
+    assert_eq!(m.runtime.env.get("DARNER_DATA_DIR").map(String::as_str), Some("${DATA_DIR}"));
+    assert_eq!(m.runtime.env.get("DARNER_CACHE_DIR").map(String::as_str), Some("${CACHE_DIR}"));
+    assert_eq!(m.runtime.env.get("DARNER_DLSS").map(String::as_str), Some("1"));
+    assert!(m.runtime.args.iter().any(|a| a == "${CONSOLE}"));
+}

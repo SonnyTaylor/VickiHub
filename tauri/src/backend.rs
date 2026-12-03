@@ -223,6 +223,7 @@ const ID_ALIASES: &[(&str, &str)] = &[("cgbj", "codec-d/cool_fox")];
 const KNOWN_RECIPES: &[(&str, &str)] = &[
     ("ZigZagBoi1/ScarlettPort", include_str!("../recipes/scarlettport.json")),
     ("trustno1-coder/VIctory-NVIDIA", include_str!("../recipes/victory-nvidia.json")),
+    ("codefloe.com/TrustNo1/Darner", include_str!("../recipes/darner.json")),
 ];
 
 /// The manifest in force for a repo, and where it came from.
@@ -732,7 +733,7 @@ fn detect_launch_env(repo_dir: &Path) -> Vec<(String, String)> {
 /// The newest commit of `p`'s branch online (`git ls-remote`, no download).
 fn remote_head(saved: &Saved, p: &Project) -> Option<String> {
     let (source, _) = source_for(saved, &p.repo);
-    let url = format!("https://github.com/{source}.git");
+    let url = url_for(&source);
     let mut c = tools::git();
     c.arg("ls-remote").arg(&url);
     match &p.branch {
@@ -931,18 +932,33 @@ fn names_the_game(s: &str) -> bool {
     hidden(KEYS).iter().any(|k| l.contains(k.as_str()))
 }
 
-/// `owner/name` from a GitHub link or `owner/name` itself.
+/// Where a project's code lives: `https://host/owner/name.git`.
+///
+/// GitHub is the common case and stays as bare `owner/name`, which is also what
+/// PortWatch and every mirror in this file use. A repo string whose first
+/// segment carries a dot is taken to name its own host - some of this scene
+/// lives on git servers that are not GitHub at all.
+pub fn url_for(repo: &str) -> String {
+    match repo.split('/').next() {
+        Some(first) if first.contains('.') => format!("https://{repo}.git"),
+        _ => format!("https://github.com/{repo}.git"),
+    }
+}
+
+/// `owner/name` (GitHub) or `host/owner/name` (anywhere else), from a link or
+/// from the string itself.
 fn parse_repo(link: &str) -> Option<String> {
     let s = link.trim().trim_end_matches('/').trim_end_matches(".git");
-    let s = s
-        .strip_prefix("https://github.com/")
-        .or_else(|| s.strip_prefix("http://github.com/"))
-        .or_else(|| s.strip_prefix("github.com/"))
-        .unwrap_or(s);
-    let mut parts = s.split('/');
-    let (owner, name) = (parts.next()?, parts.next()?);
+    let s = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(s);
     let ok = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+    let segs: Vec<&str> = s.split('/').filter(|p| !p.is_empty()).collect();
+    match segs.as_slice() {
+        [owner, name] if ok(owner) && ok(name) && !owner.contains('.') => Some(format!("{owner}/{name}")),
+        [host, owner, name, ..] if ok(host) && ok(owner) && ok(name) && host.contains('.') => {
+            Some(format!("{host}/{owner}/{name}"))
+        }
+        _ => None,
+    }
 }
 
 /// The public projects on PortWatch, best first.
@@ -1071,7 +1087,7 @@ pub async fn fetch_projects() -> Result<Vec<Project>, String> {
 
 #[tauri::command]
 pub fn add_custom(hub: tauri::State<'_, Hub>, link: String) -> Result<Project, String> {
-    let repo = parse_repo(&link).ok_or("That is not a GitHub repo link (github.com/owner/name).")?;
+    let repo = parse_repo(&link).ok_or("That is not a git repo link (github.com/owner/name, or another host's link).")?;
     if names_the_game(&repo) {
         return Err("That repo's name carries the game's name; it is not listed here.".into());
     }
@@ -1662,12 +1678,12 @@ fn mod_info_of(saved: &Saved, entry: &ModEntry) -> Result<ModInfo, String> {
 /// by itself.
 #[tauri::command]
 pub async fn add_mod(hub: tauri::State<'_, Hub>, link: String) -> Result<ModInfo, String> {
-    let repo = parse_repo(&link).ok_or("That is not a GitHub repo link (github.com/owner/name).")?;
+    let repo = parse_repo(&link).ok_or("That is not a git repo link (github.com/owner/name, or another host's link).")?;
     let saved = hub.saved.lock().unwrap().clone();
     let dir = mod_dir(&saved, &repo);
     if !dir.join(".git").is_dir() {
         let _ = std::fs::create_dir_all(mods_dir(&saved));
-        let url = format!("https://github.com/{repo}.git");
+        let url = url_for(&repo);
         let mut c = tools::git();
         c.args(["clone", "--depth", "1"]).arg(&url).arg(&dir);
         crate::hide_window(&mut c);
@@ -2192,7 +2208,7 @@ fn do_install(app: &AppHandle, saved: &Saved, p: &Project) -> Result<(), String>
     std::fs::create_dir_all(ws.join("repos")).map_err(|e| format!("cannot make {}: {e}", ws.display()))?;
     let dir = repo_dir(saved, &p.repo);
     let (source, mirror) = source_for(saved, &p.repo);
-    let url = format!("https://github.com/{source}.git");
+    let url = url_for(&source);
     let refspec = saved.branches.get(&p.repo).cloned().or_else(|| p.branch.clone()).unwrap_or_else(|| "HEAD".into());
     if let Some(m) = &mirror {
         emit_line(app, format!("{0} is gone from GitHub: using the mirror {m}", p.repo));
